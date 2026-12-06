@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "Crossette",
+  "fps": 24,
+  "cues": [
+    {
+      "id": "b9b83bb89809425ba1d7abd744ef4a0e",
+      "kind": "Crossette",
+      "start": 1,
+      "duration": 64,
+      "track": 1,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 6,
+      "size": 4.0,
+      "color": "#ff9971",
+      "end_color": "#ffddaa",
+      "seed": 7,
+      "group": "Main"
+    }
+  ],
+  "environment": "Night",
+  "camera": "Audience",
+  "quality": "Preview",
+  "audio": null,
+  "analysis": null
+}

@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+id = "openpyro_studio"
+version = "0.1.0"
+name = "OpenPyro Studio"
+tagline = "Choreograph and render virtual fireworks with music"
+maintainer = "OpenPyro Studio contributors"
+type = "add-on"
+tags = ["Animation", "Sequencer"]
+blender_version_min = "4.5.0"
+license = ["SPDX:GPL-3.0-or-later"]
+[permissions]
+files = "Read local audio and requests and write projects and renders"
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc"]

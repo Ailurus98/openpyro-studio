@@ -1,0 +1,82 @@
+"""Typed MCP outputs, also published as JSON Schema by the SDK."""
+
+from typing import Literal
+from pydantic import BaseModel
+
+Kind = Literal[
+    "Peony",
+    "Chrysanthemum",
+    "Willow",
+    "Palm",
+    "Ring",
+    "Crossette",
+    "Strobe",
+    "Glitter",
+    "Fountain",
+    "Comet",
+    "Crackling",
+]
+
+
+class VisualCue(BaseModel):
+    id: str
+    kind: Kind
+    start: int
+    duration: int
+    track: int
+    x: float
+    y: float
+    z: float
+    size: float
+    color: str
+    end_color: str
+    seed: int
+    group: str
+
+
+class MusicAnalysis(BaseModel):
+    bpm: float
+    beats: list[int]
+    onsets: list[int]
+    sections: list[int]
+
+
+class Show(BaseModel):
+    version: int
+    name: str
+    fps: int
+    cues: list[VisualCue]
+    environment: Literal["Night", "Dusk", "Day"]
+    camera: Literal["Audience", "Wide", "Orbit"]
+    quality: Literal["Preview", "Cinema"]
+    wind: float
+    smoke: bool
+    audio_start: int
+    audio_in: int
+    audio_out: int
+    audio: str | None
+    analysis: MusicAnalysis | None
+
+
+class Timeline(BaseModel):
+    fps: int
+    cues: list[VisualCue]
+
+
+class FileResult(BaseModel):
+    path: str
+
+
+class Validation(BaseModel):
+    valid: bool
+    cue_count: int | None = None
+    version: int | None = None
+    errors: list[str] = []
+
+
+class Effects(BaseModel):
+    effects: list[Kind]
+
+
+class Collections(BaseModel):
+    collections: list[str]

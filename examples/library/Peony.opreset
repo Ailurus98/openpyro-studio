@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "Peony",
+  "fps": 24,
+  "cues": [
+    {
+      "id": "51bd765b3db14c4dbe9716d39a4e7486",
+      "kind": "Peony",
+      "start": 1,
+      "duration": 64,
+      "track": 1,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 6,
+      "size": 4.0,
+      "color": "#ff9971",
+      "end_color": "#ffddaa",
+      "seed": 7,
+      "group": "Main"
+    }
+  ],
+  "environment": "Night",
+  "camera": "Audience",
+  "quality": "Preview",
+  "audio": null,
+  "analysis": null
+}
