@@ -312,6 +312,7 @@ def video(scene, include_audio=True, path=None):
             setattr(mix.render, key, getattr(scene.render, key))
         mix.frame_start, mix.frame_end = scene.frame_start, scene.frame_end
         mix.render.engine = scene.render.engine
+        mix.render.compositor_device = scene.render.compositor_device
         mix.render.use_sequencer = True
         ed = mix.sequence_editor_create()
         picture = ed.strips.new_scene("Picture", scene, 1, scene.frame_start)

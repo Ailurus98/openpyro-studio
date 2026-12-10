@@ -461,6 +461,9 @@ def setup(scene):
     scene.sequence_editor_create()
     scene["openpyro_preview_engine"] = scene.render.engine
     scene.render.use_sequencer = False
+    # Background workers may lack a graphics context for GPU compositing.
+    if bpy.app.background:
+        scene.render.compositor_device = "CPU"
     scene.sync_mode = "AUDIO_SYNC"
     scene.render.resolution_x, scene.render.resolution_y = 1280, 720
     scene.render.resolution_percentage = 100
