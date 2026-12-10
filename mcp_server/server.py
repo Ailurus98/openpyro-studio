@@ -10,14 +10,22 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
-from .schema import Kind, Show, Timeline, FileResult, Validation, Effects, Collections
+from .schema import (
+    Camera,
+    Show,
+    Timeline,
+    FileResult,
+    Validation,
+    Effects,
+    Collections,
+)
 
-app = MCPServer("OpenPyro Studio", version="0.1.0")
+app = MCPServer("OpenPyro Fireworks Studio", version="0.5.0")
 
 
 class CueChanges(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    kind: Kind | None = None
+    kind: str | None = None
     start: int | None = Field(None, ge=1, le=21600)
     duration: int | None = Field(None, ge=4, le=1200)
     track: int | None = Field(None, ge=1, le=16)
@@ -25,6 +33,7 @@ class CueChanges(BaseModel):
     x: float | None = Field(None, ge=-100, le=100)
     y: float | None = Field(None, ge=-100, le=100)
     z: float | None = Field(None, ge=-100, le=100)
+    width: float | None = Field(None, ge=0.05, le=12)
     size: float | None = Field(None, ge=0.1, le=30)
     color: str | None = Field(None, pattern="^#[0-9A-Fa-f]{6}$")
     end_color: str | None = Field(None, pattern="^#[0-9A-Fa-f]{6}$")
@@ -83,7 +92,7 @@ def create_project(name: str = "Untitled show", fps: int = 24) -> Show:
 
 @app.tool()
 def add_visual_effect(
-    kind: Kind,
+    kind: str,
     start: int = 1,
     track: int = 1,
     duration: int = 56,
@@ -92,6 +101,7 @@ def add_visual_effect(
     y: float = 0,
     z: float = 6,
     size: float = 4,
+    width: float = 0.85,
     color: str = "#ff9971",
     end_color: str = "#ffd781",
     group: str = "Main",
@@ -142,7 +152,7 @@ def generate_virtual_choreography(every: int = 4) -> Show:
 
 
 @app.tool()
-def configure_camera(camera: Literal["Audience", "Wide", "Orbit"]) -> Show:
+def configure_camera(camera: Camera) -> Show:
     """Select the perspective or an animated orbit."""
     return call("configure_camera", camera=camera)
 
@@ -152,11 +162,14 @@ def configure_environment(
     environment: Literal["Night", "Dusk", "Day"],
     wind: float | None = None,
     smoke: bool | None = None,
+    smoke_density: float | None = None,
+    smoke_drift: float | None = None,
+    exposure: float | None = None,
+    glow: float | None = None,
+    shutter: float | None = None,
 ) -> Show:
     """Set the scene sky."""
-    return call(
-        "configure_environment", environment=environment, wind=wind, smoke=smoke
-    )
+    return call("configure_environment", **locals())
 
 
 @app.tool()
@@ -202,6 +215,7 @@ def query(name, description):
         "save_project": FileResult,
         "render_animation": FileResult,
         "export_video": FileResult,
+        "export_cue_sheet": FileResult,
         "export_storyboard": FileResult,
         "list_collections": Collections,
     }.get(name, Show)
@@ -218,6 +232,7 @@ for name, description in {
     "export_video": "Encode the show to an MP4 with Blender FFmpeg.",
     "save_project": "Save a new portable archive including its soundtrack.",
     "list_collections": "List reusable cue collections from the exchange folder.",
+    "export_cue_sheet": "Write a printable visual timeline and music markers to HTML.",
     "export_storyboard": "Render representative frames to an illustrated local HTML storyboard.",
     "undo_operation": "Undo the last Studio edit after in-editor authorization.",
     "redo_operation": "Redo the latest undone Studio edit after in-editor authorization.",

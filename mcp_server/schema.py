@@ -3,6 +3,8 @@
 from typing import Literal
 from pydantic import BaseModel
 
+Camera = Literal["Audience", "Wide", "Orbit", "Harbor", "Stage View"]
+
 Kind = Literal[
     "Peony",
     "Chrysanthemum",
@@ -15,18 +17,25 @@ Kind = Literal[
     "Fountain",
     "Comet",
     "Crackling",
+    "Kamuro",
+    "Dahlia",
+    "Pistil",
+    "Spider",
+    "Flame Burst",
+    "Flame Column",
 ]
 
 
 class VisualCue(BaseModel):
     id: str
-    kind: Kind
+    kind: str
     start: int
     duration: int
     track: int
     x: float
     y: float
     z: float
+    width: float = 0.85
     size: float
     color: str
     end_color: str
@@ -46,9 +55,18 @@ class Show(BaseModel):
     name: str
     fps: int
     cues: list[VisualCue]
+    effects: dict
+    markers: list[dict]
+    revision: str
+    minimum_end: int
     environment: Literal["Night", "Dusk", "Day"]
-    camera: Literal["Audience", "Wide", "Orbit"]
+    camera: Camera
     quality: Literal["Preview", "Cinema"]
+    smoke_density: float
+    smoke_drift: float
+    exposure: float
+    glow: float
+    shutter: float
     wind: float
     smoke: bool
     audio_start: int
@@ -75,7 +93,7 @@ class Validation(BaseModel):
 
 
 class Effects(BaseModel):
-    effects: list[Kind]
+    effects: list[str]
 
 
 class Collections(BaseModel):

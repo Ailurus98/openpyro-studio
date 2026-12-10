@@ -21,19 +21,22 @@ scene.camera.data.lens = 82
 scene.cycles.samples = 8
 assets = set()
 for index, kind in enumerate(model.KINDS):
+    flame = kind in model.FLAMES
     p = service.execute(
         "add_visual_effect",
         dict(
             kind=kind,
-            color=model.COLORS[index % 5],
-            duration=64,
-            end_color="#ffddaa",
-            z=6,
+            color="#ff4205" if flame else model.COLORS[index % 5],
+            duration=14 if kind == "Flame Burst" else 64,
+            end_color="#ff9b19" if flame else "#ffddaa",
+            z=0 if flame else 6,
             seed=7,
         ),
     )
     c = p["cues"][-1]
-    scene.frame_set(31)
+    scene.camera.location.z = 2.7 if flame else 6.8
+    scene.camera.data.lens = 145 if flame else 82
+    scene.frame_set(5 if kind == "Flame Burst" else 31)
     file = thumbs / (kind + ".png")
     scene.render.filepath = str(file)
     bpy.ops.render.render(write_still=True, scene=scene.name)
@@ -41,7 +44,7 @@ for index, kind in enumerate(model.KINDS):
     deps = bpy.context.evaluated_depsgraph_get()
     baked = bpy.data.meshes.new_from_object(obj.evaluated_get(deps), depsgraph=deps)
     sample = bpy.data.objects.new(kind + " • preview", baked)
-    sample.scale = (4, 4, 4)
+    sample.scale = obj.scale
     sample.asset_mark()
     sample.asset_data.description = (
         kind + " visual cue. Use Place OpenPyro Cue in the Asset Browser context menu."

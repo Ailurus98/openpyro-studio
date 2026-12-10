@@ -1,4 +1,4 @@
-name: OpenPyro Studio
+name: OpenPyro Fireworks Studio
 on: [push, pull_request, workflow_dispatch]
 jobs:
   studio:
@@ -22,10 +22,11 @@ jobs:
         run: |
           mkdir -p dist
           "$BLENDER_EXE" -b --command extension build --source-dir openpyro --output-dir dist
-          "$BLENDER_EXE" -b --command extension validate dist/openpyro_studio-0.1.0.zip
-          python -c "import os,pathlib; open(os.environ['GITHUB_ENV'],'a',encoding='utf8').write('OPENPYRO_PACKAGE='+str(pathlib.Path('dist/openpyro_studio-0.1.0.zip').resolve())+'\n')"
+          "$BLENDER_EXE" -b --command extension validate dist/openpyro_studio-0.5.0.zip
+          python -c "import os,pathlib; open(os.environ['GITHUB_ENV'],'a',encoding='utf8').write('OPENPYRO_PACKAGE='+str(pathlib.Path('dist/openpyro_studio-0.5.0.zip').resolve())+'\n')"
       - run: python -m unittest discover -s tests -v
       - run: '"$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 --python tests/blender_checks.py'
+      - run: '"$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 --python tests/stage_checks.py'
       - run: '"$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 --python benchmarks/profile.py'
       - uses: actions/upload-artifact@v4
         with:

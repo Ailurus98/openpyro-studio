@@ -14,7 +14,7 @@ from bpy.props import (
     PointerProperty,
     BoolProperty,
 )
-from . import model, service, bridge, compat
+from . import model, service, bridge, compat, festival, design
 
 
 def choices(values):
@@ -29,9 +29,36 @@ def effect_choices(self, context):
     return effect_items
 
 
+def effect_defaults(u, context):
+    if u.kind in model.FLAMES:
+        if not u.get("flame_selected"):
+            u["last_center"] = list(u.pos)
+            u["last_duration"] = u.duration
+            u["last_color"] = list(u.color)
+            u["last_end_color"] = list(u.end_color)
+            u.pos = (0, -1.95, 0)
+        u["flame_selected"] = True
+        u.duration = 14 if u.kind == "Flame Burst" else 60
+        u.color = (1, 0.21, 0.015)
+        u.end_color = (1, 0.68, 0.09)
+    elif u.get("flame_selected"):
+        u["flame_selected"] = False
+        u.pos = u["last_center"]
+        u.duration = u["last_duration"]
+        u.color = u["last_color"]
+        u.end_color = u["last_end_color"]
+
+
 class StudioSettings(bpy.types.PropertyGroup):
+    width: FloatProperty(name="Width", default=0.85, min=0.05, max=12)
+    stage_source: PointerProperty(name="Stage collection", type=bpy.types.Collection)
+    show_camera: PointerProperty(
+        name="Show camera",
+        type=bpy.types.Object,
+        poll=lambda self, obj: obj.type == "CAMERA",
+    )
     name_input: StringProperty(name="Show name", default="Evening study", maxlen=80)
-    kind: EnumProperty(name="Effect", items=effect_choices)
+    kind: EnumProperty(name="Effect", items=effect_choices, update=effect_defaults)
     duration: IntProperty(name="Frames", default=56, min=4, max=1200)
     track: IntProperty(name="Track", default=1, min=1, max=16)
     size: FloatProperty(name="Radius", default=4, min=0.1, max=30)
@@ -47,8 +74,13 @@ class StudioSettings(bpy.types.PropertyGroup):
     seed: IntProperty(name="Variation", default=1, min=0)
     group: StringProperty(name="Group", default="Main", maxlen=80)
     search: StringProperty(name="Find cues", options={"TEXTEDIT_UPDATE"})
-    camera: EnumProperty(name="Camera", items=choices(("Audience", "Wide", "Orbit")))
+    camera: EnumProperty(name="Camera", items=choices(model.CAMERAS))
     environment: EnumProperty(name="Sky", items=choices(("Night", "Dusk", "Day")))
+    smoke_density: FloatProperty(name="Smoke density", default=0.75, min=0, max=2)
+    smoke_drift: FloatProperty(name="Smoke drift", default=0.45, min=-2, max=2)
+    exposure: FloatProperty(name="Exposure (EV)", default=-0.45, min=-3, max=3)
+    glow: FloatProperty(name="Bloom strength", default=0.22, min=0, max=1)
+    shutter: FloatProperty(name="Motion blur shutter", default=0, min=0, max=1)
     wind: FloatProperty(name="Trail drift", default=0, min=-1, max=1)
     smoke: BoolProperty(name="Cinema smoke", default=True)
     quality: EnumProperty(name="Quality", items=choices(("Preview", "Cinema")))
@@ -69,6 +101,7 @@ def settings_dict(u):
         end_color=hex_color(u.end_color),
         group=u.group,
         size=u.size,
+        width=u.width,
         seed=u.seed,
     )
 
@@ -88,6 +121,23 @@ class StudioAction(bpy.types.Operator):
         u, sc = context.window_manager.openpyro_ui, context.scene
         op = self.op
         try:
+            if op == "stage_view":
+                if self.uid == "Camera" and u.show_camera:
+                    if u.show_camera.name not in sc.objects:
+                        raise ValueError("Select a camera in this show")
+                    sc["openpyro_return_camera"] = u.show_camera
+                festival.activate(sc, self.uid)
+                if context.area and context.area.type == "VIEW_3D":
+                    context.space_data.camera = sc.camera
+                    context.space_data.region_3d.view_perspective = "CAMERA"
+                return {"FINISHED"}
+            if op == "stage_set":
+                if self.uid == "custom" and not u.stage_source:
+                    raise ValueError("Select a collection first")
+                festival.choose_set(
+                    sc, u.stage_source if self.uid == "custom" else None
+                )
+                return {"FINISHED"}
             if op == "present":
                 space = context.space_data
                 space.region_3d.view_perspective = "CAMERA"
@@ -151,7 +201,15 @@ class StudioAction(bpy.types.Operator):
                         s.select = s == strip
                     sc.sequence_editor.active_strip = strip
                     sc.frame_set(c["start"])
-                    for field in ("kind", "size", "track", "seed", "duration", "group"):
+                    for field in (
+                        "kind",
+                        "size",
+                        "width",
+                        "track",
+                        "seed",
+                        "duration",
+                        "group",
+                    ):
                         setattr(u, field, c[field])
                     u.pos = (c["x"], c["y"], c["z"])
                     for field in ("color", "end_color"):
@@ -186,7 +244,21 @@ class StudioAction(bpy.types.Operator):
             elif op == "configure_camera":
                 args["camera"] = u.camera
             elif op == "configure_environment":
-                args.update(environment=u.environment, wind=u.wind, smoke=u.smoke)
+                args.update(
+                    environment=u.environment,
+                    wind=u.wind,
+                    smoke=u.smoke,
+                    **{
+                        k: getattr(u, k)
+                        for k in [
+                            "smoke_density",
+                            "smoke_drift",
+                            "exposure",
+                            "glow",
+                            "shutter",
+                        ]
+                    },
+                )
             elif op == "configure_quality":
                 args["quality"] = u.quality
             result = service.execute(op, args)
@@ -228,7 +300,7 @@ class StudioFile(bpy.types.Operator):
             }[self.kind]
             if (
                 path.suffix.lower() not in valid
-                or path.stat().st_size > service.MAX_AUDIO + 2097152
+                or path.stat().st_size > service.MAX_AUDIO + design.MAX_DOC
             ):
                 raise ValueError("Unsupported type or file too large")
             dest = service.fresh(self.kind, path.suffix.lower())
@@ -295,6 +367,7 @@ class PlaceAsset(bpy.types.Operator):
                 and tag.name.split("/", 1)[1] in model.KINDS
             )
             u = context.window_manager.openpyro_ui
+            u.kind = kind
             service.execute(
                 "add_visual_effect",
                 dict(settings_dict(u), kind=kind, start=context.scene.frame_current),
@@ -344,7 +417,7 @@ def create_workspace(context):
     def finish():
         if win.workspace == original:
             return None
-        win.workspace.name = "OpenPyro Studio"
+        win.workspace.name = "OpenPyro Fireworks Studio"
         win.workspace["openpyro_workspace"] = True
 
         for area in win.screen.areas:
@@ -369,7 +442,7 @@ def button(layout, op, label, uid=""):
 
 
 class StudioPanel(bpy.types.Panel):
-    bl_label = "OpenPyro Studio"
+    bl_label = "OpenPyro Fireworks Studio"
     bl_idname = "VIEW3D_PT_openpyro_studio"
     bl_space_type, bl_region_type, bl_category = "VIEW_3D", "UI", "OpenPyro"
 
@@ -384,6 +457,17 @@ class StudioPanel(bpy.types.Panel):
             p = json.loads(sc[service.KEY])
             l.label(text=p["name"], icon="SCENE_DATA")
             button(l, "workspace", "Open studio workspace")
+            if p["camera"] == "Stage View":
+                b = l.box()
+                b.label(text="Stage View", icon="CAMERA_DATA")
+                b.prop(u, "stage_source")
+                row = b.row(align=True)
+                button(row, "stage_set", "Use collection", "custom")
+                button(row, "stage_set", "Starter stage", "starter")
+                b.prop(u, "show_camera")
+                grid = b.grid_flow(columns=2, align=True)
+                for name in (*festival.VIEWS, "Camera"):
+                    button(grid, "stage_view", name, name)
             b = l.box()
             b.label(text="Cue at frame " + str(sc.frame_current))
             b.template_icon_view(u, "kind", show_labels=True, scale=3.5)
@@ -398,7 +482,13 @@ class StudioPanel(bpy.types.Panel):
                 "color",
                 "end_color",
             ):
-                b.prop(u, prop)
+                if prop == "size" and u.kind in model.FLAMES:
+                    b.prop(u, "size", text="Height")
+                    b.prop(u, "width")
+                elif prop == "pos" and u.kind in model.FLAMES:
+                    b.prop(u, "pos", text="Base")
+                else:
+                    b.prop(u, prop)
             button(b, "add_visual_effect", "Add at playhead")
             row = b.row(align=True)
             button(row, "modify_visual_effect", "Apply to cue")
@@ -448,6 +538,8 @@ class StudioPanel(bpy.types.Panel):
                     text=f"{p['analysis']['bpm']:g} BPM   •   {len(p['analysis']['beats'])} beats"
                 )
             b = l.box()
+            for prop in ["smoke_density", "smoke_drift", "exposure", "glow", "shutter"]:
+                b.prop(u, prop)
             b.prop(u, "wind")
             b.prop(u, "smoke")
             for prop in ("camera", "environment", "quality"):
@@ -458,6 +550,7 @@ class StudioPanel(bpy.types.Panel):
             button(row, "render_preview", "Render still")
             button(row, "export_video", "Export video")
             button(b, "export_storyboard", "Export storyboard")
+            button(b, "export_cue_sheet", "Export cue sheet")
             button(b, "present", "Present in camera view")
             row = l.row(align=True)
             button(row, "save_project", "Save archive")

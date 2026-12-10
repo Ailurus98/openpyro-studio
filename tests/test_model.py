@@ -6,9 +6,20 @@ from openpyro.paths import strokes
 
 class ModelTests(unittest.TestCase):
     def test_all_families_seeded(self):
-        for kind in model.KINDS:
+        for kind in set(model.KINDS).difference(model.FLAMES):
             self.assertEqual(list(strokes(kind, 12)), list(strokes(kind, 12)))
             self.assertNotEqual(list(strokes(kind, 12)), list(strokes(kind, 13)))
+
+    def test_legacy_width(self):
+        show = model.project()
+        old = model.cue()
+        del old["width"]
+        show["cues"].append(old)
+        new = model.validate(show)
+        self.assertEqual(new["cues"][0]["width"], 0.85)
+        self.assertNotIn("width", old)
+        with self.assertRaises(ValueError):
+            model.change(new, [old["id"]], {"width": -1})
 
     def test_bounds(self):
         for patch in (

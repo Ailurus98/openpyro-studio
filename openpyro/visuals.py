@@ -4,7 +4,8 @@ import math
 import bpy
 from mathutils import Vector
 from .paths import strokes
-from . import compat
+from . import atmosphere
+from . import compat, festival, harbor, flames, model, design
 
 
 def linear(hex_color):
@@ -36,10 +37,10 @@ def arrange(tree):
 
 def trail_graph():
     for g in bpy.data.node_groups:
-        if g.get("openpyro_graph") == 1:
+        if g.get("openpyro_graph") == 3:
             return g
     g = bpy.data.node_groups.new("OpenPyro • luminous trails", "GeometryNodeTree")
-    g["openpyro_graph"] = 1
+    g["openpyro_graph"] = 3
     for name, direction, typ in [
         ("Geometry", "INPUT", "Geometry"),
         ("Phase", "INPUT", "Float"),
@@ -86,14 +87,24 @@ def trail_graph():
     circle.inputs["Resolution"].default_value = 4
     link(inp.outputs["Width"], circle.inputs["Radius"])
     tube = n("GeometryNodeCurveToMesh")
-    link(trim.outputs[0], tube.inputs["Curve"])
+    highlight = n("GeometryNodeStoreNamedAttribute")
+    highlight.domain = "POINT"
+    highlight.data_type = "FLOAT"
+    highlight.inputs["Name"].default_value = "trail_fraction"
+    link(trim.outputs[0], highlight.inputs["Geometry"])
+    link(highlight.outputs["Geometry"], tube.inputs["Curve"])
     link(circle.outputs[0], tube.inputs["Profile Curve"])
     progress = n("GeometryNodeSplineParameter")
     taper = n("ShaderNodeMath")
     taper.operation = "MULTIPLY_ADD"
-    taper.inputs[1].default_value = 1.05
-    taper.inputs[2].default_value = 0.12
-    link(progress.outputs["Factor"], taper.inputs[0])
+    taper.inputs[1].default_value = 2.12
+    taper.inputs[2].default_value = 0.105
+    head = n("ShaderNodeMath")
+    head.operation = "POWER"
+    head.inputs[1].default_value = 4.2
+    link(progress.outputs["Factor"], highlight.inputs["Value"])
+    link(progress.outputs["Factor"], head.inputs[0])
+    link(head.outputs[0], taper.inputs[0])
     link(taper.outputs[0], tube.inputs["Scale"])
     mat = n("GeometryNodeSetMaterial")
     link(tube.outputs[0], mat.inputs["Geometry"])
@@ -157,19 +168,43 @@ def surface(c):
     energy.attribute_name = "spark_energy"
     em = nodes.new("ShaderNodeEmission")
     link(ramp.outputs["Color"], em.inputs["Color"])
-    link(energy.outputs["Fac"], em.inputs["Strength"])
+    fraction = nodes.new("ShaderNodeAttribute")
+    fraction.attribute_name = "trail_fraction"
+    glow = nodes.new("ShaderNodeMath")
+    glow.operation = "POWER"
+    glow.inputs[1].default_value = 6
+    link(fraction.outputs["Fac"], glow.inputs[0])
+    intensity = nodes.new("ShaderNodeMath")
+    intensity.operation = "MULTIPLY_ADD"
+    intensity.inputs[1].default_value = 5.2
+    intensity.inputs[2].default_value = 0.42
+    link(glow.outputs[0], intensity.inputs[0])
+    gain = nodes.new("ShaderNodeMath")
+    gain.operation = "MULTIPLY"
+    link(energy.outputs["Fac"], gain.inputs[0])
+    link(intensity.outputs[0], gain.inputs[1])
+    link(gain.outputs[0], em.inputs["Strength"])
     out = nodes.new("ShaderNodeOutputMaterial")
-    link(em.outputs[0], out.inputs["Surface"])
+    coverage = nodes.new("ShaderNodeMath")
+    coverage.operation = "MULTIPLY"
+    coverage.use_clamp = True
+    coverage.inputs[1].default_value = 3
+    link(energy.outputs["Fac"], coverage.inputs[0])
+    visible = nodes.new("ShaderNodeMixShader")
+    link(coverage.outputs[0], visible.inputs[0])
+    link(nodes.new("ShaderNodeBsdfTransparent").outputs[0], visible.inputs[1])
+    link(em.outputs[0], visible.inputs[2])
+    link(visible.outputs[0], out.inputs["Surface"])
     arrange(m.node_tree)
     return m
 
 
 def smoke_material():
-    existing = next((m for m in bpy.data.materials if m.get("openpyro_haze")), None)
+    existing = next((m for m in bpy.data.materials if m.get("openpyro_smoke_05")), None)
     if existing:
         return existing
     m = bpy.data.materials.new("OpenPyro • suspended smoke")
-    m["openpyro_haze"] = True
+    m["openpyro_smoke_05"] = True
     m.use_nodes = True
     n, link = m.node_tree.nodes, m.node_tree.links.new
     n.clear()
@@ -179,12 +214,30 @@ def smoke_material():
     coord = n.new("ShaderNodeTexCoord")
     link(coord.outputs["Object"], noise.inputs["Vector"])
     density = n.new("ShaderNodeValToRGB")
-    for e, pos, val in zip(density.color_ramp.elements, (0.38, 0.74), (0, 0.16)):
+    for e, pos, val in zip(density.color_ramp.elements, (0.35, 0.7), (0, 0.24)):
         e.position, e.color = pos, (val, val, val, 1)
     link(noise.outputs["Fac"], density.inputs["Fac"])
     vol = n.new("ShaderNodeVolumeScatter")
     vol.inputs["Color"].default_value = (0.65, 0.72, 0.80, 1)
-    link(density.outputs["Color"], vol.inputs["Density"])
+    distance = n.new("ShaderNodeVectorMath")
+    distance.operation = "LENGTH"
+    link(coord.outputs["Object"], distance.inputs[0])
+    falloff = n.new("ShaderNodeMapRange")
+    falloff.interpolation_type = "SMOOTHSTEP"
+    falloff.inputs["From Min"].default_value = 0.08
+    falloff.inputs["From Max"].default_value = 0.98
+    falloff.inputs["To Min"].default_value = 0.85
+    falloff.inputs["To Max"].default_value = 0
+    link(distance.outputs["Value"], falloff.inputs["Value"])
+    softened = n.new("ShaderNodeMath")
+    softened.operation = "MULTIPLY"
+    link(density.outputs["Color"], softened.inputs[0])
+    link(falloff.outputs[0], softened.inputs[1])
+    strength = n.new("ShaderNodeMath")
+    strength.operation = "MULTIPLY"
+    link(softened.outputs[0], strength.inputs[0])
+    link(n.new("ShaderNodeObjectInfo").outputs["Alpha"], strength.inputs[1])
+    link(strength.outputs[0], vol.inputs["Density"])
     out = n.new("ShaderNodeOutputMaterial")
     link(vol.outputs[0], out.inputs["Volume"])
     arrange(m.node_tree)
@@ -201,9 +254,41 @@ def drive(driver, scene, strip, expression):
     driver.expression = expression
 
 
-def make_visual(scene, c, strip):
+def make_visual(scene, c, strip, effects):
+    layers = effects.get(c["kind"])
+    if not layers:
+        return make_layer(scene, c, strip)
+    built = []
+    try:
+        for i, layer in enumerate(layers):
+            spec = dict(
+                c,
+                size=c["size"] * layer["spread"],
+                seed=c["seed"] + i,
+                color=layer["color"],
+                end_color=layer["end_color"],
+            )
+            obj = make_layer(scene, spec, strip, layer)
+            if i:
+                del obj["openpyro_id"]
+                obj["openpyro_layer"] = True
+                obj.parent = built[0]
+                obj.location = (0, 0, 0)
+                obj.scale = (layer["spread"] / layers[0]["spread"],) * 3
+            built.append(obj)
+        return built[0]
+    except Exception:
+        if built:
+            drop_visual(built[0])
+        raise
+
+
+def make_layer(scene, c, strip, layer=None):
+    if c["kind"] in model.FLAMES:
+        return flames.build(scene, c, strip, drive, linear, arrange)
     verts, edges, ages, energy = [], [], [], []
-    for i, path in enumerate(strokes(c["kind"], c["seed"])):
+    curves = design.paths(layer, c["seed"]) if layer else strokes(c["kind"], c["seed"])
+    for i, path in enumerate(curves):
         origin = len(verts)
         verts.extend(path)
         edges.extend((origin + j, origin + j + 1) for j in range(len(path) - 1))
@@ -211,7 +296,9 @@ def make_visual(scene, c, strip):
             t = j / (len(path) - 1)
             ages.append(t)
             light = (2.6 + 4 * (0.5 + 0.5 * math.sin(i * 117.1))) * (1 - 0.82 * t**3)
-            if c["kind"] in ("Glitter", "Strobe", "Crackling"):
+            if c["kind"] in ("Glitter", "Strobe", "Crackling") or (
+                layer and layer["shape"] == "Glitter"
+            ):
                 light *= (
                     0.015
                     + 1.8
@@ -221,7 +308,27 @@ def make_visual(scene, c, strip):
                     )
                     ** 4
                 )
-            energy.append(light)
+            if c["kind"] in ("Kamuro", "Pistil", "Spider", "Dahlia"):
+                flicker = 0.45 + 0.55 * math.sin(i * 46.2 + j * 2.41) ** 2
+                light *= 2.5 * flicker * max(0, 1 - t**5)
+            fade = min(1.0, (1 - t) * (2.9 + 0.55 * math.cos(i * 2.73)))
+            if layer:
+                fade = min(1, (1 - t) / layer["fade"])
+            if c["kind"] == "Kamuro":
+                life = 0.71 + 0.29 * (0.5 + 0.5 * math.sin(i * 23.7))
+                fade = min(1, max(0, (life - t) * 5))
+                light *= 0.42 + 0.58 * math.sin(i * 13 + j * 0.48) ** 2
+            if c["kind"] == "Pistil":
+                fade = (
+                    min(1, max(0, (1 - t) * 5))
+                    if i % 3 == 0
+                    else min(1, max(0, (0.8 - t) * 3.2))
+                )
+            if c["kind"] == "Spider" or (layer and layer.get("profile") == "Broken"):
+                light *= 0.008 + 2.4 * max(0, math.cos(t * 50 + i * 0.37)) ** 2
+            if layer:
+                light *= layer.get("brightness", 1)
+            energy.append(light * fade * fade * (3 - 2 * fade))
     mesh = bpy.data.meshes.new(c["kind"])
     mesh.from_pydata(verts, edges, [])
     mesh.update()
@@ -247,17 +354,34 @@ def make_visual(scene, c, strip):
         "Comet": 0.64,
         "Fountain": 0.27,
         "Ring": 0.045,
+        "Kamuro": 0.52,
+        "Dahlia": 0.19,
+        "Pistil": 0.044,
+        "Spider": 0.47,
         "Glitter": 0.10,
     }.get(c["kind"], 0.16)
+    if layer:
+        length = layer["tail"]
     compat.set_input(mod, keys["Persistence"], length)
     compat.set_input(
-        mod, keys["Width"], 0.006 if c["kind"] in ("Palm", "Comet") else 0.003
+        mod,
+        keys["Width"],
+        0.009
+        if c["kind"] == "Spider"
+        else 0.006
+        if c["kind"] in ("Palm", "Comet")
+        else 0.003,
     )
     compat.set_input(mod, keys["Surface"], m)
     compat.set_input(mod, keys["Haze"], smoke_material())
     compat.set_input(mod, keys["Atmosphere"], False)
     driver = compat.input_driver(mod, keys["Phase"])
-    drive(driver, scene, strip, f"(frame-begin)*(1+{length})/max(1,span-1)")
+    u = "max(0,min(1,(frame-begin)/max(1,span-1)))"
+    speed = 2.8 if c["kind"] == "Spider" else 1.45 if c["kind"] == "Kamuro" else 2.15
+    delay = layer["delay"] if layer else 0
+    if delay:
+        u = f"max(0,min(1,((frame-begin)/max(1,span-1)-{delay})/(1-{delay})))"
+    drive(driver, scene, strip, f"(1-(1-{u})**{speed})*(1+{length})")
     light = bpy.data.lights.new("OpenPyro • flash", "POINT")
     lamp = bpy.data.objects.new("Cue illumination", light)
     scene.collection.objects.link(lamp)
@@ -269,14 +393,22 @@ def make_visual(scene, c, strip):
         light.driver_add("energy").driver,
         scene,
         strip,
-        f"{45 * c['size'] ** 2}*(frame>=begin)*max(0,1-abs((frame-begin)/max(1,span)-0.16)*2.6)",
+        f"{155 * c['size'] ** 2}*(frame>=begin+span*{delay})*max(0,(1-(frame-begin)/span)/(1-{delay}))**3",
     )
+    if not layer or not layer["delay"]:
+        atmosphere.attach(scene, obj, strip, smoke_material(), drive)
     return obj
 
 
 def drop_visual(o):
     for child in list(o.children):
-        if child.get("openpyro_lamp"):
+        if child.get("openpyro_smoke"):
+            mesh = child.data
+            bpy.data.objects.remove(child, do_unlink=True)
+            bpy.data.meshes.remove(mesh)
+        elif child.get("openpyro_layer"):
+            drop_visual(child)
+        elif child.get("openpyro_lamp"):
             light = child.data
             bpy.data.objects.remove(child, do_unlink=True)
             if not light.users:
@@ -347,6 +479,12 @@ def setup(scene):
     cam = bpy.data.cameras.new("Show lens")
     obj = bpy.data.objects.new("OpenPyro • audience", cam)
     scene.collection.objects.link(obj)
+    obj["openpyro_camera"] = True
+    obj.location = (0, -26, 6.8)
+    obj.rotation_euler = (
+        (Vector((0, 0, 6)) - obj.location).to_track_quat("-Z", "Y").to_euler()
+    )
+    cam.lens = 38
     scene.camera = obj
     if hasattr(scene, "compositing_node_group"):
         tree = bpy.data.node_groups.new("OpenPyro • bloom", "CompositorNodeTree")
@@ -378,16 +516,45 @@ def setup(scene):
 
 def configure(scene, p):
     scene.render.fps = p["fps"]
+    scene["smoke_density"] = p["smoke_density"]
+    scene["smoke_drift"] = p["smoke_drift"]
+    scene["openpyro_volumes"] = bool(
+        p["smoke"] and p["quality"] == "Cinema" and p["smoke_density"] > 0
+    )
+    scene.view_settings.exposure = p["exposure"]
+    scene.render.use_motion_blur = p["shutter"] > 0
+    scene.render.motion_blur_shutter = p["shutter"]
+    tree = (
+        scene.compositing_node_group
+        if hasattr(scene, "compositing_node_group")
+        else scene.node_tree
+    )
+    glare = next((n for n in tree.nodes if n.type == "GLARE"), None)
+    if glare and glare.inputs.get("Strength"):
+        glare.inputs["Strength"].default_value = p["glow"]
+        threshold = glare.inputs["Threshold"]
+        driver = threshold.driver_add("default_value").driver
+        if not driver.variables:
+            lens = driver.variables.new()
+            lens.name = "lens"
+            lens.targets[0].id_type = "SCENE"
+            lens.targets[0].id = scene
+            lens.targets[0].data_path = "camera.data.lens"
+        driver.expression = "1.65+min(1,max(0,(lens-38)/50))"
+    elif glare:
+        glare.mix = p["glow"] - 1
+    for puff in (o for o in scene.objects if o.get("openpyro_smoke")):
+        puff.hide_viewport = not scene["openpyro_volumes"]
     offline = p["quality"] == "Cinema" or bpy.app.background
     scene.render.engine = "CYCLES" if offline else scene["openpyro_preview_engine"]
     scene.cycles.samples = 32 if p["quality"] == "Cinema" else 4
-    scene.cycles.use_denoising = False
+    scene.cycles.use_denoising = p["quality"] == "Cinema"
     for obj in scene.objects:
-        if obj.get("openpyro_id"):
+        if obj.get("openpyro_id") or obj.get("openpyro_layer"):
             mod = obj.modifiers.get("Luminous trails")
             if mod:
                 socket = mod.node_group.interface.items_tree["Atmosphere"].identifier
-                compat.set_input(mod, socket, p["quality"] == "Cinema" and p["smoke"])
+                compat.set_input(mod, socket, False)
                 drift = mod.node_group.interface.items_tree.get("Drift")
                 if drift:
                     compat.set_input(mod, drift.identifier, p["wind"])
@@ -399,8 +566,39 @@ def configure(scene, p):
         "Day": ((0.48, 0.62, 0.75, 1), (0.18, 0.37, 0.68, 1)),
     }[p["environment"]]
     sky.elements[0].color, sky.elements[1].color = horizon, zenith
-    obj = scene.camera
+    harbor.stage(scene, p["camera"] == "Harbor")
+    festival.set_visible(scene, p["camera"] == "Stage View")
+    if p["camera"] == "Stage View":
+        festival.activate(scene)
+        return
+    obj = next((o for o in scene.objects if o.get("openpyro_camera")), None)
+    if not obj:
+        obj = next(
+            (
+                o
+                for o in scene.objects
+                if o.type == "CAMERA" and o.name.startswith("OpenPyro • audience")
+            ),
+            None,
+        )
+    if not obj:
+        return
+    previous = scene.get("openpyro_last_preset")
+    if previous == p["camera"] and (
+        previous != "Orbit" or scene.get("openpyro_last_end") == scene.frame_end
+    ):
+        return
+    scene["openpyro_last_preset"] = p["camera"]
+    scene["openpyro_last_end"] = scene.frame_end
+    scene.camera = obj
     obj.animation_data_clear()
+    if obj.data.get("openpyro_harbor_lens"):
+        obj.data.animation_data_clear()
+        del obj.data["openpyro_harbor_lens"]
+    if p["camera"] == "Harbor":
+        obj.data["openpyro_harbor_lens"] = True
+        harbor.animate(scene)
+        return
     center = Vector((0, 0, 6))
 
     def pose(xyz):

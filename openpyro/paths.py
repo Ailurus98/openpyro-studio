@@ -1,7 +1,31 @@
 """Seeded artistic path sampling in local design space."""
 
+from functools import lru_cache
+import gzip
 from math import sin, cos, pi, sqrt
+from pathlib import Path
 from random import Random
+import struct
+
+IMPORTED = ("Kamuro", "Dahlia", "Pistil", "Spider")
+
+
+@lru_cache(maxsize=len(IMPORTED))
+def motion_clip(kind):
+    """Load local XYZ samples of the MIT-licensed animations in motion/."""
+    if kind not in IMPORTED:
+        raise ValueError("Unknown animation clip")
+    data = gzip.decompress(
+        (Path(__file__).parent / "motion" / (kind + ".bin.gz")).read_bytes()
+    )
+    stride = 33 * 6
+    if len(data) % stride:
+        raise ValueError("Truncated OpenPyro motion clip")
+    return tuple(
+        tuple(struct.iter_unpack("<hhh", data[k : k + stride]))
+        for k in range(0, len(data), stride)
+    )
+
 
 COUNTS = {
     "Peony": 126,
@@ -20,6 +44,36 @@ COUNTS = {
 
 def strokes(kind, seed):
     rng = Random(seed)
+    if kind in IMPORTED:
+        angle = rng.uniform(0, 2 * pi)
+        ca, sa = cos(angle) / 15000, sin(angle) / 15000
+        clip = motion_clip(kind)
+        for i, path in enumerate(clip):
+            if kind == "Spider" and i % 9:
+                continue
+            if kind == "Kamuro" and i % 2:
+                continue
+            if kind == "Kamuro":
+                yield [
+                    (x * ca - y * sa, x * sa + y * ca, z / 15000 - 0.85 * (j / 32) ** 2)
+                    for j, (x, y, z) in enumerate(path)
+                ]
+                continue
+            if kind == "Pistil":
+                x, y, z = path[-1]
+                norm = max(1, (x * x + y * y + z * z) ** 0.5)
+                radius = (0.48 if i % 3 == 0 else 1.15) * (1 + 0.035 * sin(i * 91))
+                yield [
+                    (
+                        (x * ca - y * sa) * 15000 / norm * radius * j / 32,
+                        (x * sa + y * ca) * 15000 / norm * radius * j / 32,
+                        z / norm * radius * j / 32,
+                    )
+                    for j in range(33)
+                ]
+                continue
+            yield [(x * ca - y * sa, x * sa + y * ca, z / 15000) for x, y, z in path]
+        return
     count = COUNTS[kind]
     for i in range(count):
         a = 2 * pi * rng.random()

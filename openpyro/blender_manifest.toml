@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 id = "openpyro_studio"
-version = "0.1.0"
-name = "OpenPyro Studio"
+version = "0.5.0"
+name = "OpenPyro Fireworks Studio"
 tagline = "Choreograph and render virtual fireworks with music"
-maintainer = "OpenPyro Studio contributors"
+maintainer = "OpenPyro Fireworks Studio contributors"
 type = "add-on"
 tags = ["Animation", "Sequencer"]
 blender_version_min = "4.5.0"

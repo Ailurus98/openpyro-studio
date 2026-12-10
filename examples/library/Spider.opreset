@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "name": "Spider",
+  "fps": 24,
+  "cues": [
+    {
+      "id": "bf89638af0f540f48a88cfb45093db67",
+      "kind": "Spider",
+      "start": 1,
+      "duration": 64,
+      "track": 1,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 6,
+      "size": 4.0,
+      "color": "#a5ffcc",
+      "end_color": "#ffddaa",
+      "seed": 7,
+      "group": "Main"
+    }
+  ],
+  "environment": "Night",
+  "camera": "Audience",
+  "quality": "Preview",
+  "wind": 0.0,
+  "smoke": true,
+  "audio_start": 1,
+  "audio_in": 0,
+  "audio_out": 0,
+  "audio": null,
+  "analysis": null
+}

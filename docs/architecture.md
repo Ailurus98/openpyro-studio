@@ -26,3 +26,7 @@ The portable format has an explicit version and migration from version 1. Unsupp
 ## 006 • Audiovisual export
 
 The choreography scene renders its camera and compositor independently of its cue strips. For movie delivery, a temporary Sequencer scene combines the camera scene strip with an explicit soundtrack strip. Blender encodes the composition with its FFmpeg build. The export restores the playhead and releases the delivery scene. A regression test decodes the AAC stream and checks for signal after the requested start offset.
+
+## 007 • Imported animation and Harbor camera
+
+The path sampler accepts procedural families and four bundled XYZ animation clips. A bounded cache holds the decoded tracks. Both sources feed the same cue meshes, Geometry Nodes graph and strip timing. The Harbor preset samples a shared camera function into native camera and lens keyframes. Blender stores the bridge, city and water as editable meshes. The optional Breakwater film renderer consumes the same cue archive, shot function and tracks with a separate light and reflection model. Its Python packages are only needed to reproduce the film pass. See the [Breakwater guide](breakwater.md).

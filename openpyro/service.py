@@ -10,7 +10,7 @@ from collections import deque
 from copy import deepcopy
 from pathlib import Path
 import bpy
-from . import model, visuals, music, compat
+from . import model, visuals, music, compat, design, review
 
 KEY = "openpyro_project"
 history = {}
@@ -48,6 +48,31 @@ def fresh(label, ext):
 def strips(scene):
     ed = scene.sequence_editor
     return {s["openpyro_id"]: s for s in ed.strips if "openpyro_id" in s}
+
+
+def audio_end(scene):
+    return next(
+        (
+            compat.end(s)
+            for s in scene.sequence_editor.strips
+            if s.get("openpyro_audio")
+        ),
+        None,
+    )
+
+
+def refresh_markers(scene, p):
+    for marker in list(scene.timeline_markers):
+        if marker.name.startswith("OP • ") and not marker.camera:
+            scene.timeline_markers.remove(marker)
+    for frame, name, key in design.marker_rows(p, audio_end(scene) or 0):
+        if not key.startswith("onsets/"):
+            scene.timeline_markers.new("OP • " + name, frame=frame)
+    scene.frame_end = max(
+        [p["minimum_end"], p["fps"] * 3]
+        + [compat.end(s) - 1 for s in scene.sequence_editor.strips]
+        + ([m["source"] for m in p["markers"]] if not p["audio"] else [])
+    )
 
 
 def read(scene):
@@ -90,20 +115,31 @@ def read(scene):
             audio_out=int(getattr(audio, compat.RIGHT_TRIM)),
         )
     elif p["audio"] is not None:
-        q.update(audio=None, analysis=None, audio_start=1, audio_in=0, audio_out=0)
+        q.update(
+            audio=None,
+            analysis=None,
+            audio_start=1,
+            audio_in=0,
+            audio_out=0,
+            markers=[
+                dict(m, source=p["audio_start"] + m["source"] - 1 - p["audio_in"])
+                for m in p["markers"]
+                if 1
+                <= p["audio_start"] + m["source"] - 1 - p["audio_in"]
+                <= model.LAST_FRAME
+            ],
+        )
     model.validate(q)
     if q != p:
         for strip, c in copies:
             strip["openpyro_id"] = c["id"]
-            visuals.make_visual(scene, c, strip)
+            visuals.make_visual(scene, c, strip, q["effects"])
         for obj in list(scene.objects):
             uid = obj.get("openpyro_id")
             if uid in original and uid not in ordered:
                 visuals.drop_visual(obj)
         scene[KEY] = json.dumps(q, separators=(",", ":"))
-        scene.frame_end = max(
-            [q["fps"] * 3] + [compat.end(s) - 1 for s in scene.sequence_editor.strips]
-        )
+        refresh_markers(scene, q)
         past, future = history.setdefault(
             scene.session_uid, (deque(maxlen=40), deque(maxlen=40))
         )
@@ -129,7 +165,13 @@ def sync(scene, p, old=None):
             ed.strips.remove(by_id.pop(uid))
     for c in p["cues"]:
         key = c["id"]
-        if key in before and before[key] == c and key in objects and key in by_id:
+        if (
+            key in before
+            and before[key] == c
+            and key in objects
+            and key in by_id
+            and old["effects"].get(c["kind"]) == p["effects"].get(c["kind"])
+        ):
             continue
         if key in objects:
             visuals.drop_visual(objects.pop(key))
@@ -143,7 +185,7 @@ def sync(scene, p, old=None):
         s.color = visuals.linear(c["color"])[:3]
         s.color_tag = "COLOR_%02d" % (1 + (c["track"] - 1) % 9)
         s.blend_alpha = 0
-        visuals.make_visual(scene, c, s)
+        visuals.make_visual(scene, c, s, p["effects"])
     if not old or any(
         old[k] != p[k] for k in ("audio", "audio_start", "audio_in", "audio_out")
     ):
@@ -158,7 +200,7 @@ def sync(scene, p, old=None):
             s["openpyro_audio"] = True
             if compat.end(s) > model.LAST_FRAME + 1:
                 raise ValueError("Audio exceeds project length")
-    scene.frame_end = max([p["fps"] * 3] + [compat.end(s) - 1 for s in ed.strips])
+    refresh_markers(scene, p)
     visuals.configure(scene, p)
     scene[KEY] = json.dumps(p, separators=(",", ":"))
     scene.frame_set(scene.frame_current)
@@ -218,10 +260,16 @@ def soundtrack(p):
 
 
 def save(p):
-    path = fresh("Show", ".opyro")
+    return write_archive(p, fresh("Show", ".opyro"))
+
+
+def write_archive(p, path):
+    payload = json.dumps(p, separators=(",", ":")).encode()
+    if len(payload) > design.MAX_DOC:
+        raise ValueError("Project exceeds the 16 MiB document limit")
     try:
         with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("project.json", json.dumps(p, indent=2))
+            z.writestr("project.json", payload)
             if p["audio"]:
                 z.write(soundtrack(p), "audio/" + p["audio"])
     except Exception:
@@ -232,7 +280,10 @@ def save(p):
 
 def load(filename):
     with zipfile.ZipFile(asset(filename, {".opyro"})) as z:
-        if len(z.infolist()) > 2 or z.getinfo("project.json").file_size > 2 * 1024**2:
+        if (
+            len(z.infolist()) > 2
+            or z.getinfo("project.json").file_size > design.MAX_DOC
+        ):
             raise ValueError("Invalid project archive")
         p = model.validate(json.loads(z.read("project.json")))
         if p["audio"]:
@@ -245,7 +296,7 @@ def load(filename):
     return new_scene(p)
 
 
-def video(scene):
+def video(scene, include_audio=True, path=None):
     p = read(scene)
     mix = bpy.data.scenes.new("OpenPyro • delivery")
     try:
@@ -265,7 +316,7 @@ def video(scene):
         ed = mix.sequence_editor_create()
         picture = ed.strips.new_scene("Picture", scene, 1, scene.frame_start)
         picture.volume = 0
-        if p["audio"]:
+        if include_audio and p["audio"]:
             compat.new_sound(ed.strips, soundtrack(p), 2, p)
         rs = mix.render
         if hasattr(rs.image_settings, "media_type"):
@@ -276,7 +327,9 @@ def video(scene):
             "H264",
             "AAC",
         )
-        path = fresh("Show", ".mp4")
+        if not include_audio:
+            rs.ffmpeg.audio_codec = "NONE"
+        path = path or fresh("Show", ".mp4")
         rs.filepath = str(path)
         bpy.ops.render.render(animation=True, scene=mix.name)
         if not path.is_file() or path.stat().st_size == 0:
@@ -340,7 +393,10 @@ def execute(op, args=None):
     a = dict(args or {})
     scene = bpy.context.scene
     if op == "list_visual_effects":
-        return {"effects": list(model.KINDS)}
+        return {
+            "effects": list(model.KINDS)
+            + (list(read(scene)["effects"]) if KEY in scene else [])
+        }
     if op == "create_project":
         return new_scene(model.project(**a))
     if op == "load_project":
@@ -363,15 +419,38 @@ def execute(op, args=None):
             )
         }
     p = read(scene)
+    if op == "export_review":
+        return review.export(scene, p, **a)
+    if op == "preview_rehearsal":
+        return design.timeline_preview(p, a["document"])
     if op == "export_collection":
         ids = a["cue_ids"]
         model.change(deepcopy(p), ids, {})
         doc = model.project(a["name"], p["fps"])
         doc["cues"] = [c for c in p["cues"] if c["id"] in ids]
         slug = re.sub(r"[^\w -]", "", doc["name"])[:55].strip() or "Collection"
+        doc["effects"] = {
+            c["kind"]: p["effects"][c["kind"]]
+            for c in doc["cues"]
+            if c["kind"] in p["effects"]
+        }
         file = fresh(slug, ".opreset")
         file.write_text(json.dumps(doc, indent=2), encoding="utf8")
         return {"path": str(file)}
+    if op == "export_cue_sheet":
+        from .report import cue_sheet
+
+        end = next(
+            (
+                compat.end(s)
+                for s in scene.sequence_editor.strips
+                if s.get("openpyro_audio")
+            ),
+            None,
+        )
+        page = fresh("Cue-sheet", ".html")
+        page.write_text(cue_sheet(p, end), encoding="utf8")
+        return {"path": str(page)}
     if op == "export_storyboard":
         directory = fresh("Storyboard", "")
         directory.mkdir()
@@ -441,11 +520,36 @@ def execute(op, args=None):
         dst.append(p)
         return src.pop()
     q = deepcopy(p)
-    if op == "place_collection":
+    if op == "save_effect":
+        q["effects"][a["name"]] = deepcopy(a["layers"])
+    elif op == "edit_marker":
+        design.edit_marker(q, a, audio_end(scene))
+    elif op == "snap_marker":
+        marker = next(
+            (
+                f
+                for f, _, key in design.marker_rows(p, audio_end(scene))
+                if key == a["key"]
+            ),
+            None,
+        )
+        if marker is None:
+            raise ValueError("Select a visible marker")
+        model.change(q, [a["cue_id"]], {"start": marker})
+    elif op == "apply_rehearsal":
+        preview = design.timeline_preview(p, a["document"])
+        if not preview["cues"]:
+            raise ValueError("No recognized visual effects")
+        q["cues"].extend(preview["cues"])
+    elif op == "place_collection":
         path = asset(a["filename"], {".opreset"})
-        if path.stat().st_size > 2097152:
+        if path.stat().st_size > design.MAX_DOC:
             raise ValueError("Collection too large")
         doc = model.validate(json.loads(path.read_text(encoding="utf8")))
+        for name, layers in doc["effects"].items():
+            if name in q["effects"] and q["effects"][name] != layers:
+                raise ValueError("Conflicting effect name: " + name)
+            q["effects"][name] = layers
         if not doc["cues"]:
             raise ValueError("Collection has no cues")
         first = min(c["start"] for c in doc["cues"])
@@ -474,7 +578,15 @@ def execute(op, args=None):
         model.change(q, a["cue_ids"], a["changes"], a.get("duplicate", False))
     elif op == "configure_environment":
         q["environment"] = a["environment"]
-        for key in ("wind", "smoke"):
+        for key in (
+            "wind",
+            "smoke",
+            "smoke_density",
+            "smoke_drift",
+            "glow",
+            "exposure",
+            "shutter",
+        ):
             if a.get(key) is not None:
                 q[key] = a[key]
     elif op == "configure_camera":
@@ -485,6 +597,10 @@ def execute(op, args=None):
         path = asset(a["filename"], {".wav", ".mp3", ".flac", ".ogg"})
         if not path.is_file() or path.stat().st_size > MAX_AUDIO:
             raise ValueError("Place the audio file in the exchange folder first")
+        for m in q["markers"]:
+            m["source"] = max(
+                1, m["source"] + p["audio_start"] - p["audio_in"] - a.get("start", 1)
+            )
         q.update(
             audio=path.name,
             audio_start=a.get("start", 1),
@@ -498,6 +614,9 @@ def execute(op, args=None):
         q["analysis"] = music.analyze(soundtrack(q), q["fps"])
     elif op == "generate_virtual_choreography":
         beats = (q["analysis"] or {}).get("beats", [])
+        beats = sorted(
+            set(beats) | {m["source"] for m in q["markers"] if m["beat"] and q["audio"]}
+        )
         if not beats:
             raise ValueError("Analyze a soundtrack with a detectable pulse first")
         stride = model.integer(a.get("every", 4), 1, 64, "beat interval")

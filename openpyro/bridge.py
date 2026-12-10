@@ -17,7 +17,7 @@ modify_visual_effect remove_visual_effect inspect_timeline edit_visual_sequence 
 analyze_music generate_virtual_choreography configure_camera configure_environment configure_quality
 validate_project render_preview render_animation save_project load_project export_video
 undo_operation redo_operation audio_analysis scene_metadata render_configuration documentation
-export_collection place_collection list_collections export_storyboard""".split()
+export_collection place_collection list_collections export_storyboard export_cue_sheet""".split()
 )
 folder = None
 secret = None

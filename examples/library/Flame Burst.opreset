@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "name": "Flame Burst",
+  "fps": 24,
+  "cues": [
+    {
+      "id": "bba829cdfdb7474dab45d9fc956e14d1",
+      "kind": "Flame Burst",
+      "start": 1,
+      "duration": 14,
+      "track": 1,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0,
+      "size": 4.0,
+      "width": 0.85,
+      "color": "#ff4205",
+      "end_color": "#ff9b19",
+      "seed": 7,
+      "group": "Main"
+    }
+  ],
+  "environment": "Night",
+  "camera": "Audience",
+  "quality": "Preview",
+  "wind": 0.0,
+  "smoke": true,
+  "audio_start": 1,
+  "audio_in": 0,
+  "audio_out": 0,
+  "audio": null,
+  "analysis": null
+}

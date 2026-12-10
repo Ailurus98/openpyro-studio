@@ -94,6 +94,8 @@ class ProtocolTests(unittest.TestCase):
                 return res.structured_content or json.loads(res.content[0].text)
 
             await invoke("create_project", name="Protocol rehearsal")
+            view = await invoke("configure_camera", camera="Stage View")
+            self.assertEqual(view["camera"], "Stage View")
             p = await invoke("add_visual_effect", kind="Ring", start=12, track=2)
             uid = p["cues"][0]["id"]
             p = await invoke(
@@ -117,9 +119,13 @@ class ProtocolTests(unittest.TestCase):
             self.assertTrue(110 <= p["analysis"]["bpm"] <= 130, p["analysis"])
             p = await invoke("generate_virtual_choreography", every=4)
             self.assertGreater(len(p["cues"]), 1)
+            sheet = Path((await invoke("export_cue_sheet"))["path"]).read_text("utf8")
+            self.assertEqual(sheet.count('class="cue"'), len(p["cues"]))
+            self.assertIn("Beat 1", sheet)
             archive = Path((await invoke("save_project"))["path"])
             restored = await invoke("load_project", filename=archive.name)
             self.assertEqual(restored["cues"], p["cues"])
+            self.assertEqual(restored["camera"], "Stage View")
             self.assertIn(
                 "Protocol rehearsal",
                 (await s.read_resource("openpyro://studio/project")).contents[0].text,

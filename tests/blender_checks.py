@@ -50,7 +50,28 @@ service.execute("place_collection", dict(filename=preset.name, start=110, track=
 assert len(service.read(scene)["cues"]) == 2
 service.execute("undo_operation")
 service.execute("configure_environment", dict(environment="Night"))
+service.execute("configure_camera", dict(camera="Harbor"))
+stage = [obj for obj in scene.objects if obj.get("openpyro_harbor")]
+assert len(stage) == 3 and all(not obj.hide_render for obj in stage)
+scene.frame_set(1)
+assert abs(scene.camera.data.lens - 33.5625) < 0.01
+scene.frame_set(1 + 9 * scene.render.fps)
+assert abs(scene.camera.data.lens - 20.8125) < 0.01
+service.execute("configure_camera", {"camera": "Stage View"})
+(festival_set,) = [c for c in scene.collection.children if c.get("openpyro_festival")]
+assert not festival_set.hide_render and scene.camera.data.lens == 31
+assert all(obj.hide_render for obj in stage)
+scene.frame_set(40)
 service.execute("configure_camera", dict(camera="Orbit"))
+assert all(obj.hide_render for obj in stage)
+assert festival_set.hide_render
+service.execute("configure_camera", {"camera": "Stage View"})
+assert not festival_set.hide_render
+assert [c for c in scene.collection.children if c.get("openpyro_festival")] == [
+    festival_set
+]
+service.execute("configure_camera", {"camera": "Orbit"})
+assert scene.camera.data.lens == 38
 scene.render.resolution_x, scene.render.resolution_y = 192, 108
 
 

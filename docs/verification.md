@@ -1,5 +1,21 @@
 # Release verification
 
+## 0.3.0 · Stage and visuals
+
+Verified on Windows x64 with Blender 5.2.5 LTS and 4.5.17 LTS. Both builds validated the extension ZIP, installed it in disposable profiles, and passed eight unit and live MCP tests. The Blender checks covered all 17 effects, forward and backward seeks, visibility outside each cue, timeline moves, still rendering, and movie export with an audio offset.
+
+`tests/stage_checks.py` reopened and round-tripped Afterglow (6 cues), Breakwater (47) and Neon (30). It checked cue counts on silent and scored HTML reports, trimmed 12 frames from each end of the music, and moved the source six frames. The second beat appeared at frame 19, or 0.750 seconds. The checks saved and reopened a custom stage collection, an animated artist camera and an edited side view.
+
+The Breakwater comparison uses frame 118, 220 and 499 from the same archive on Blender 5.2.5. Both sets used Cycles, 800 × 450, ten samples and Cinema smoke. The v0.3 Cinema preset applies denoising. The low-sample comparison shows both material changes and the effect of that setting.
+
+The Neon festival demo uses the normal `export_video` command on 5.2.5. Its six-second 24 fps render uses the front-of-house camera, 768 × 432, two Cycles samples, denoising, two light bounces and fourteen transparent bounces. The archive includes the original 120 BPM loop. The Blender scene in the distribution contains the packed soundtrack and three editable stage cameras.
+
+## 0.2.0 local preview
+
+The extension ZIP passed validation with Blender 5.2.5 LTS and 4.5.17 LTS on Windows. On each version, all seven unit and integration tests passed with a temporary extension install and live MCP client. The Blender checks exercised all 15 effects, camera changes, scene visibility, seeking, still rendering and video export. The 5.2.5 native Breakwater file was reopened and evaluated at frames 118, 220 and 499. The optional Breakwater film pass uses a separate renderer. Its output does not measure Blender viewport performance.
+
+## 0.1.0 historical results
+
 OpenPyro Studio 0.1.0 engineering preview. Local qualification completed on Windows x64 with Blender 5.2.5 LTS and 4.5.17 LTS. Both portable Blender distributions were checked against their published SHA-256 manifests.
 
 | Check | Result |

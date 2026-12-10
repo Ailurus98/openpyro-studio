@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "name": "Dahlia",
+  "fps": 24,
+  "cues": [
+    {
+      "id": "f513f80de80544998ac1008c8efae956",
+      "kind": "Dahlia",
+      "start": 1,
+      "duration": 64,
+      "track": 1,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 6,
+      "size": 4.0,
+      "color": "#7acbff",
+      "end_color": "#ffddaa",
+      "seed": 7,
+      "group": "Main"
+    }
+  ],
+  "environment": "Night",
+  "camera": "Audience",
+  "quality": "Preview",
+  "wind": 0.0,
+  "smoke": true,
+  "audio_start": 1,
+  "audio_in": 0,
+  "audio_out": 0,
+  "audio": null,
+  "analysis": null
+}

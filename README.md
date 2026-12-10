@@ -1,14 +1,46 @@
-# OpenPyro Studio
+# OpenPyro Fireworks Studio
 
-OpenPyro Studio 0.1.0 is a Blender extension for designing, editing and rendering virtual fireworks shows. This preview targets **Blender 5.2 LTS** and also runs on **4.5 LTS**. The editor works offline. A separate local MCP companion lets an agent use the same show commands.
+OpenPyro Fireworks Studio 0.5.0 is a Blender extension for designing, editing and rendering virtual fireworks shows. This preview targets **Blender 5.2 LTS** and also runs on **4.5 LTS**. The editor works offline. A separate local MCP companion lets an agent use the same show commands.
+
+## Nightfall graphics demo
+
+Open the Nightfall stage or harbor project in the examples folder to see the same cues against two environments. The release includes editable Blender scenes and a four-second video rendered with **Export video**. The stage camera cuts overhead at frame 27.
+
+Kamuro has drooping embers, Pistil has independently fading shells, and Spider has sparse broken arms. Adjust spark brightness and trail profile per custom layer. Choose Cinema for drifting smoke that catches later flashes. Use the environment controls for density, drift, bloom, exposure and motion blur.
+
+## Design a custom effect and export a review
+
+Open `examples/Aurora.opyro` for a short rehearsal containing a layered burst, a captured curve, and an imported XYZ clip. Use **Visual Firework Designer** to edit any layer, **Music timing** to refine beats and snap cues, and **Rehearsal & show review** to preview a visual timeline, compare saved shows, or export a revision. The [designer and review guide](docs/show-review.md) includes both import formats and the audio distribution options.
+
+## Open the festival demo
+
+Install the extension ZIP, choose **Open show** in the OpenPyro sidebar, then select `examples/Neon.opyro`. This 6-second, 24 fps rehearsal includes 30 cues and an original electronic loop. Try frame 101 for the full stage. Use **Export video** to render the active camera and soundtrack.
+
+## Breakwater
+
+![Breakwater film pass above a night harbor](examples/Breakwater.jpg)
+
+Open `examples/Breakwater.opyro` for a 26-second, 24 fps show with an illuminated bridge, animated water, a skyline and three moving camera shots. Try frames 118, 220 and 499. The film uses a separate offline renderer for the same 3D motion. The example is silent so you can add your own soundtrack.
 
 ## Start with the example
 
-1. In Blender, open **Edit → Preferences → Get Extensions**. In the upper-right menu, choose **Install from Disk** and select `openpyro_studio-0.1.0.zip`.
+1. In Blender, open **Edit → Preferences → Get Extensions**. In the upper-right menu, choose **Install from Disk** and select `openpyro_studio-0.5.0.zip`.
 2. In the 3D Viewport, press **N** and select the **OpenPyro** tab.
 3. Choose **Open show** and select `examples/Afterglow.opyro`. The archive includes six cues and an original soundtrack. Blender creates a separate show scene.
 4. Choose **Open studio workspace**. Select the OpenPyro tab again if needed. Drag the upper edge of the Sequencer upward for more track space.
 5. Scrub to frame **36** or click **Render still** there. Press **Space** to rehearse. **Export video** writes an MP4, and **Open exchange folder** takes you to the output.
+
+## Festival stage
+
+In a show, select **Stage View** in the Camera menu and click **Apply**.
+The preset faces an editable concert stage with a raised deck, truss, speakers, LED wall and colored lighting.
+Press **Numpad 0** for its camera view. Your cue positions and timing carry over when you change camera presets.
+Choose **Front of house**, **Side stage**, or **Overhead** in the Stage View panel. Choose a **Show camera** in this scene and press **Camera** to use it. You can switch while playing the show. Each view has an editable camera.
+
+Select a **Stage collection** and click **Use collection** to replace the starter set. Collections outside the show appear as instances. Existing objects already in the show stay in their original collections. **Starter stage** restores the built-in set. Use a clean collection from another scene when you want to switch sets without overlapping scenery.
+
+Save as a Blender file to preserve edits to scenery and cameras. Use **File → External Data → Pack Resources** to keep the audio with it. Portable `.opyro` archives store the stage preset and choreography, while the Blender file stores custom geometry and camera edits.
+**Open show** can load the silent `examples/Festival.opyro` rehearsal with sample fountain and burst cues.
 
 ## Design a show
 
@@ -20,12 +52,15 @@ Import a WAV, FLAC, OGG or MP3 soundtrack. Its strip displays a waveform. **Anal
 
 ## Library and presentation
 
-The library includes Peony, Chrysanthemum, Willow, Palm, Ring, Crossette, Strobe, Glitter, Fountain, Comet and Crackling.
+Choose **Flame Burst** for a short pulse or **Flame Column** for a sustained virtual effect. Set the base location, height, width, frame duration, colors and variation. Click **Add at playhead**, or select an existing cue and click **Apply to cue**. Each mesh, material and light evaluates directly from the timeline, including backward seeks.
+
+The other 15 effects are Peony, Chrysanthemum, Willow, Palm, Ring, Crossette, Strobe, Glitter, Fountain, Comet, Crackling, Kamuro, Dahlia, Pistil and Spider. The last four use imported 3D motion from [Todd Gray’s MIT-licensed project](https://github.com/toddegray/fireworks). See the [Breakwater guide](docs/breakwater.md).
 
 - Choose **Save selection** to export selected cue strips as a reusable `.opreset` collection. The Group field supplies the collection name. **Place collection** anchors it at the playhead and track, preserving relative timing and adapting to the current frame rate.
-- Drag an `.opreset` from the file manager onto the Sequencer to place it at the pointer. The source bundle contains 11 examples under `examples/library`.
+- Drag an `.opreset` from the file manager onto the Sequencer to place it at the pointer. The source bundle contains 17 examples under `examples/library`.
+- **Export cue sheet** writes printable HTML in the exchange folder. Open the report in your browser to print or save as PDF. It lists visual track numbers and times relative to frame 1. **Analyze** a soundtrack first to add markers. Trims and offsets apply to the displayed music markers. Silent shows work directly.
 - To browse thumbnails in Blender's Asset Browser, add `examples/library` under **Preferences → File Paths → Asset Libraries**. In a show scene, right-click a tagged effect and choose **Place OpenPyro cue at playhead**. The native library contains rendered previews. The context-menu action creates editable procedural cues.
-- Choose **Audience**, **Wide** or **Orbit** and click **Apply**. Set the sky, trail drift and smoke, then apply the environment. **Preview** uses EEVEE in the editor and a low-sample Cycles render in background mode. **Cinema** enables higher-sample Cycles and optional volumetric smoke. Each cue has an animated light.
+- Choose **Audience**, **Wide**, **Orbit** or **Harbor** and click **Apply**. Set the sky, trail drift and smoke, then apply the environment. **Preview** uses EEVEE in the editor and a low-sample Cycles render in background mode. **Cinema** enables higher-sample Cycles and optional volumetric smoke. Each cue has an animated light.
 - **Present in camera view** opens a full-screen rendered viewport. Blender's Toggle Window Fullscreen Area command returns to editing. **Export storyboard** generates an HTML contact sheet and up to 24 representative PNGs.
 - **Save archive** writes a portable `.opyro` file containing versioned JSON and the soundtrack. Blender's native Save As also preserves hand-edited scenery and cameras. Use **File → External Data → Pack Resources** for a portable native file.
 
@@ -64,9 +99,10 @@ The extension is in `openpyro/`, the protocol companion in `mcp_server/`, and so
 python -m pip install .
 python -m unittest discover -s tests -v
 blender -b --factory-startup --python-exit-code 1 --python tests/blender_checks.py
+blender -b --factory-startup --python-exit-code 1 --python tests/stage_checks.py
 blender -b --factory-startup --python-exit-code 1 --python benchmarks/profile.py
 blender -b --command extension build --source-dir openpyro --output-dir .
-blender -b --command extension validate openpyro_studio-0.1.0.zip
+blender -b --command extension validate openpyro_studio-0.5.0.zip
 ```
 
 Set `BLENDER_EXE` to run the live stdio integration test during unittest discovery. Set `OPENPYRO_PACKAGE` to the built extension ZIP to test installation and activation in a disposable Blender profile. The graphical smoke test is `tests/window_checks.py` and expects a fresh, windowed Blender process. The repository includes a two-LTS CI matrix for Windows, Linux and macOS.

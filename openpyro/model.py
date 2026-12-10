@@ -5,6 +5,9 @@ import re
 import uuid
 from copy import deepcopy
 
+CAMERAS = ("Audience", "Wide", "Orbit", "Harbor", "Stage View")
+
+FLAMES = ("Flame Burst", "Flame Column")
 KINDS = (
     "Peony",
     "Chrysanthemum",
@@ -17,6 +20,11 @@ KINDS = (
     "Fountain",
     "Comet",
     "Crackling",
+    "Kamuro",
+    "Dahlia",
+    "Pistil",
+    "Spider",
+    *FLAMES,
 )
 COLORS = ("#ff9971", "#ffd781", "#7acbff", "#ee8dff", "#a5ffcc")
 LIMIT = 512
@@ -30,6 +38,7 @@ CUE_FIELDS = {
     "y",
     "z",
     "size",
+    "width",
     "color",
     "end_color",
     "seed",
@@ -78,6 +87,15 @@ def project(name="Untitled show", fps=24):
         "audio_out": 0,
         "audio": None,
         "analysis": None,
+        "effects": {},
+        "markers": [],
+        "revision": "",
+        "smoke_density": 0.75,
+        "smoke_drift": 0.45,
+        "exposure": -0.45,
+        "glow": 0.22,
+        "shutter": 0.0,
+        "minimum_end": 1,
     }
 
 
@@ -93,8 +111,9 @@ def cue(kind="Peony", start=1, **changes):
             "track": 1,
             "x": 0.0,
             "y": 0.0,
-            "z": 6.0,
+            "z": 0.0 if kind in FLAMES else 6.0,
             "size": 4.0,
+            "width": 0.85,
             "color": COLORS[0],
             "end_color": COLORS[1],
             "seed": 1,
@@ -108,7 +127,20 @@ def validate(p):
     if isinstance(p, dict) and type(p.get("version")) is int and p["version"] == 1:
         p = dict(p, version=2, wind=0.0, smoke=True, audio_start=1)
     if isinstance(p, dict) and p.get("version") == 2:
-        p = {"audio_in": 0, "audio_out": 0, **p}
+        p = {
+            "audio_in": 0,
+            "audio_out": 0,
+            "effects": {},
+            "markers": [],
+            "smoke_density": 0.75,
+            "smoke_drift": 0.45,
+            "exposure": -0.45,
+            "glow": 0.22,
+            "shutter": 0.0,
+            "minimum_end": 1,
+            "revision": "",
+            **p,
+        }
     if (
         not isinstance(p, dict)
         or p.keys() != project().keys()
@@ -116,13 +148,42 @@ def validate(p):
         or p["version"] != 2
     ):
         raise ValueError("Unsupported project format or fields")
-    title(p["name"])
-    integer(p["fps"], 12, 60, "fps")
-    if p["environment"] not in ("Night", "Dusk", "Day") or p["camera"] not in (
-        "Audience",
-        "Wide",
-        "Orbit",
+    from . import design
+
+    for field, lo, hi in (
+        ("smoke_density", 0, 2),
+        ("smoke_drift", -2, 2),
+        ("exposure", -3, 3),
+        ("glow", 0, 1),
+        ("shutter", 0, 1),
     ):
+        number(p[field], lo, hi, field)
+    title(p["name"])
+    design.validate_library(p["effects"])
+    integer(p["minimum_end"], 1, LAST_FRAME, "show end")
+    if p["revision"] != "":
+        title(p["revision"])
+    if not isinstance(p["markers"], list) or len(p["markers"]) > LAST_FRAME * 4:
+        raise ValueError("Invalid marker list")
+    ids = set()
+    for m in p["markers"]:
+        if (
+            not isinstance(m, dict)
+            or set(m) != {"source", "id", "name", "beat"}
+            or type(m["beat"]) is not bool
+        ):
+            raise ValueError("Invalid marker")
+        title(m["name"])
+        integer(m["source"], 1, LAST_FRAME, "marker")
+        if (
+            not isinstance(m["id"], str)
+            or not re.fullmatch("[a-f0-9]{32}", m["id"])
+            or m["id"] in ids
+        ):
+            raise ValueError("Invalid marker ID")
+        ids.add(m["id"])
+    integer(p["fps"], 12, 60, "fps")
+    if p["environment"] not in ("Night", "Dusk", "Day") or p["camera"] not in CAMERAS:
         raise ValueError("Unknown environment or camera")
     if p["quality"] not in ("Preview", "Cinema"):
         raise ValueError("Unknown quality")
@@ -158,6 +219,10 @@ def validate(p):
         raise ValueError(f"A project supports up to {LIMIT} cues")
     seen = set()
     tracks = {}
+    # Version 2 shows written before flame cues have no width.
+    p = dict(
+        p, cues=[{"width": 0.85, **c} if isinstance(c, dict) else c for c in p["cues"]]
+    )
     for c in p["cues"]:
         if not isinstance(c, dict) or set(c) != CUE_FIELDS | {"id"}:
             raise ValueError("Unknown or missing cue properties")
@@ -168,7 +233,9 @@ def validate(p):
         ):
             raise ValueError("Cue IDs must be unique hexadecimal UUIDs")
         seen.add(c["id"])
-        if c["kind"] not in KINDS:
+        if not isinstance(c["kind"], str) or (
+            c["kind"] not in KINDS and c["kind"] not in p["effects"]
+        ):
             raise ValueError("Unknown visual effect")
         integer(c["start"], 1, LAST_FRAME, "start")
         integer(c["duration"], 4, 1200, "duration")
@@ -181,6 +248,7 @@ def validate(p):
         for key in ("x", "y", "z"):
             number(c[key], -100, 100, key)
         number(c["size"], 0.1, 30, "size")
+        number(c["width"], 0.05, 12, "width")
         for key in ("color", "end_color"):
             if not isinstance(c[key], str) or not re.fullmatch(
                 r"#[a-fA-F0-9]{6}", c[key]
