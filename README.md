@@ -1,5 +1,9 @@
 # OpenPyro Fireworks Studio
 
+[![Harbor Lights, a five-second animated preview of fireworks over the Breakwater skyline](examples/HarborLights.webp)](examples/HarborLights.mp4?raw=true)
+
+[Watch Harbor Lights in Full HD](examples/HarborLights.mp4?raw=true) · 5 seconds · 1920 × 1080 · 48 fps
+
 OpenPyro Fireworks Studio 0.5.0 is a Blender extension for designing, editing and rendering virtual fireworks shows. This preview targets **Blender 5.2 LTS** and also runs on **4.5 LTS**. The editor works offline. A separate local MCP companion lets an agent use the same show commands.
 
 ## Nightfall graphics demo
