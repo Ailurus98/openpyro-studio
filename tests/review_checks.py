@@ -25,7 +25,7 @@ if sys.argv[-1]=="create":
     e=scene.openpyro_editor
     edit("trio")
     edit("save")
-    assert len(ui.effect_items)==20-2
+    assert len(ui.effect_items)==len(ui.model.KINDS)+1
     u=bpy.context.window_manager.openpyro_ui
     assert u.kind=="Aurora",u.kind
     u.duration=25
@@ -63,7 +63,7 @@ if sys.argv[-1]=="create":
     e.name_input="Swirl"
     edit("save")
     Path(e.motion).unlink()
-    assert len(ui.effect_items)==20
+    assert len(ui.effect_items)==len(ui.model.KINDS)+3
     assert max(ui.icons["custom0"].image_pixels_float[:][0::4])>.1
     doc={"format":"openpyro.visual/1","fps":24,"cues":[{"frame":13,"duration":42,"effect":"Ribbon"},{"frame":31,"duration":36,"effect":"Swirl"},{"frame":35,"duration":14,"effect":"Unlisted"}]}
     e.timeline=str(folder/"visual.json")
@@ -117,7 +117,7 @@ else:
     e=scene.openpyro_editor
     assert len(p["effects"])==3 and len(p["markers"])==2
     designer.update_icons(scene,ui.icons,ui.effect_items)
-    assert len(ui.effect_items)==20
+    assert len(ui.effect_items)==len(ui.model.KINDS)+3
     edit("load","Aurora")
     assert len(e.layers)==3
     scene.frame_set(19)

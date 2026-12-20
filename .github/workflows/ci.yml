@@ -16,17 +16,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install .
+      - run: python -m pip install . numpy
       - run: python scripts/ci_blender.py "${{ matrix.blender }}" "$RUNNER_TEMP/blender"
       - name: Build and validate the extension
         run: |
           mkdir -p dist
           "$BLENDER_EXE" -b --command extension build --source-dir openpyro --output-dir dist
-          "$BLENDER_EXE" -b --command extension validate dist/openpyro_studio-0.5.0.zip
-          python -c "import os,pathlib; open(os.environ['GITHUB_ENV'],'a',encoding='utf8').write('OPENPYRO_PACKAGE='+str(pathlib.Path('dist/openpyro_studio-0.5.0.zip').resolve())+'\n')"
+          "$BLENDER_EXE" -b --command extension validate dist/openpyro_studio-*.zip
+          python -c "import os,pathlib; open(os.environ['GITHUB_ENV'],'a',encoding='utf8').write('OPENPYRO_PACKAGE='+str(next(pathlib.Path('dist').glob('openpyro_studio-*.zip')).resolve())+'\n')"
       - run: python -m unittest discover -s tests -v
       - run: '"$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 --python tests/blender_checks.py'
       - run: '"$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 --python tests/stage_checks.py'
+      - run: '"$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 --python tests/graphics_checks.py'
+      - run: '"$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 --python tests/waterfront_checks.py'
       - run: '"$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 --python benchmarks/profile.py'
       - uses: actions/upload-artifact@v4
         with:

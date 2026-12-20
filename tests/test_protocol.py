@@ -94,6 +94,20 @@ class ProtocolTests(unittest.TestCase):
                 return res.structured_content or json.loads(res.content[0].text)
 
             await invoke("create_project", name="Protocol rehearsal")
+            env = await invoke(
+                "configure_environment",
+                environment="Night",
+                view_mode="Photographic",
+                ember_density=0.68,
+                irregularity=0.94,
+                turbulence=0.88,
+                afterglow=5,
+                iso=250,
+                highlight_color=0.72,
+            )
+            self.assertEqual(env["view_mode"], "Photographic")
+            self.assertEqual(env["iso"], 250)
+            self.assertEqual(env["ember_density"], 0.68)
             view = await invoke("configure_camera", camera="Stage View")
             self.assertEqual(view["camera"], "Stage View")
             p = await invoke("add_visual_effect", kind="Ring", start=12, track=2)
@@ -126,6 +140,15 @@ class ProtocolTests(unittest.TestCase):
             restored = await invoke("load_project", filename=archive.name)
             self.assertEqual(restored["cues"], p["cues"])
             self.assertEqual(restored["camera"], "Stage View")
+            for prop in (
+                "view_mode",
+                "iso",
+                "ember_density",
+                "irregularity",
+                "afterglow",
+                "highlight_color",
+            ):
+                self.assertEqual(restored[prop], env[prop])
             self.assertIn(
                 "Protocol rehearsal",
                 (await s.read_resource("openpyro://studio/project")).contents[0].text,

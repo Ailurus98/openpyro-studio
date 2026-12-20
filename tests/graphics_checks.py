@@ -54,4 +54,30 @@ legacy = design.layer()
 del legacy["profile"], legacy["brightness"]
 p["effects"]["Legacy"] = [legacy]
 model.validate(p)
+# Smoke is deposited along each moving arm, survives the strip, and scrubs back.
+demo = model.project("Fan trails", 24)
+demo.update(quality="Cinema", minimum_end=130)
+demo["cues"] = [model.cue("Gold Fan", 6, duration=48)]
+service.new_scene(demo)
+s = bpy.context.scene
+trails = [o for o in s.objects if o.name.startswith("Cooling smoke trail")]
+assert trails
+
+
+def evaluated_trails():
+    graph = bpy.context.evaluated_depsgraph_get()
+    return [obj.evaluated_get(graph) for obj in trails]
+
+
+s.frame_set(7)
+assert any(o.hide_render for o in evaluated_trails())
+s.frame_set(55)
+assert all(not o.hide_render and o.color[3] > 0 for o in evaluated_trails())
+positions = [o.location.copy() for o in evaluated_trails()]
+s.frame_set(125)
+assert all(o.hide_render for o in evaluated_trails())
+s.frame_set(55)
+assert positions == [o.location for o in evaluated_trails()]
+service.execute("configure_quality", dict(quality="Preview"))
+assert all(o.hide_viewport for o in trails)
 print("GRAPHICS_CONTROLS_OK", bpy.app.version_string)

@@ -5,7 +5,10 @@ import re
 import uuid
 from copy import deepcopy
 
-CAMERAS = ("Audience", "Wide", "Orbit", "Harbor", "Stage View")
+from .particles import PRESETS
+from . import optics
+
+CAMERAS = ("Audience", "Wide", "Orbit", "Harbor", "Stage View", "Waterfront")
 
 FLAMES = ("Flame Burst", "Flame Column")
 KINDS = (
@@ -24,12 +27,20 @@ KINDS = (
     "Dahlia",
     "Pistil",
     "Spider",
+    "Gold Fan",
+    "Silver Arches",
+    "Waterfall Shell",
+    "Brocade Crown",
     *FLAMES,
+    *PRESETS,
 )
 COLORS = ("#ff9971", "#ffd781", "#7acbff", "#ee8dff", "#a5ffcc")
 LIMIT = 512
 LAST_FRAME = 21600
+MOTION = {"gravity": (0, 3), "drag": (0.1, 3), "ember_life": (0.2, 1.5)}
+MOTION_DEFAULTS = dict.fromkeys(MOTION, 1.0)
 CUE_FIELDS = {
+    *MOTION,
     "kind",
     "start",
     "duration",
@@ -73,6 +84,7 @@ def title(value):
 
 def project(name="Untitled show", fps=24):
     return {
+        **optics.DEFAULTS,
         "version": 2,
         "name": title(name),
         "fps": integer(fps, 12, 60, "fps"),
@@ -114,6 +126,7 @@ def cue(kind="Peony", start=1, **changes):
             "z": 0.0 if kind in FLAMES else 6.0,
             "size": 4.0,
             "width": 0.85,
+            **MOTION_DEFAULTS,
             "color": COLORS[0],
             "end_color": COLORS[1],
             "seed": 1,
@@ -128,6 +141,7 @@ def validate(p):
         p = dict(p, version=2, wind=0.0, smoke=True, audio_start=1)
     if isinstance(p, dict) and p.get("version") == 2:
         p = {
+            **optics.DEFAULTS,
             "audio_in": 0,
             "audio_out": 0,
             "effects": {},
@@ -158,6 +172,10 @@ def validate(p):
         ("shutter", 0, 1),
     ):
         number(p[field], lo, hi, field)
+    if p["view_mode"] not in optics.MODES:
+        raise ValueError("Invalid viewing mode")
+    for key, (_, _, low, high) in optics.CONTROLS.items():
+        number(p[key], low, high, key)
     title(p["name"])
     design.validate_library(p["effects"])
     integer(p["minimum_end"], 1, LAST_FRAME, "show end")
@@ -221,7 +239,11 @@ def validate(p):
     tracks = {}
     # Version 2 shows written before flame cues have no width.
     p = dict(
-        p, cues=[{"width": 0.85, **c} if isinstance(c, dict) else c for c in p["cues"]]
+        p,
+        cues=[
+            {"width": 0.85, **MOTION_DEFAULTS, **c} if isinstance(c, dict) else c
+            for c in p["cues"]
+        ],
     )
     for c in p["cues"]:
         if not isinstance(c, dict) or set(c) != CUE_FIELDS | {"id"}:
@@ -242,7 +264,7 @@ def validate(p):
         end = c["start"] + c["duration"]
         if end > LAST_FRAME + 1:
             raise ValueError("Cue extends beyond the project limit")
-        integer(c["track"], 1, 16, "track")
+        integer(c["track"], 1, optics.TRACKS, "track")
         tracks.setdefault(c["track"], []).append((c["start"], end))
         integer(c["seed"], 0, 2**31 - 1, "seed")
         for key in ("x", "y", "z"):
@@ -254,6 +276,8 @@ def validate(p):
                 r"#[a-fA-F0-9]{6}", c[key]
             ):
                 raise ValueError(f"{key} requires #RRGGBB")
+        for key, (low, high) in MOTION.items():
+            number(c[key], low, high, key)
         title(c["group"])
     for spans in tracks.values():
         spans.sort()

@@ -36,6 +36,23 @@ for kind in model.KINDS:
     a = geometry(21)
     assert a[1] > 0 and geometry(36) != a and geometry(21) == a, kind
     assert geometry(70)[1] == 0, kind
+# Sidebar settings round-trip through the same validated cue as the sequencer.
+action = bpy.ops.openpyro.action
+ui = bpy.context.window_manager.openpyro_ui
+assert action(op="select", uid=uid) == {"FINISHED"}
+ui.kind = "Nishiki Kamuro"
+ui.gravity, ui.drag, ui.ember_life = 0.35, 2, 0.85
+assert action(op="modify_visual_effect", uid=uid) == {"FINISHED"}
+ui.gravity = 1
+assert action(op="select", uid=uid) == {"FINISHED"}
+assert (
+    abs(ui.gravity - 0.35) < 1e-5 and ui.drag == 2 and abs(ui.ember_life - 0.85) < 1e-5
+)
+assert service.read(scene)["cues"][0]["kind"] == "Nishiki Kamuro"
+service.execute(
+    "modify_visual_effect",
+    dict(cue_id=uid, changes={"kind": "Peony", **model.MOTION_DEFAULTS}),
+)
 s = service.strips(scene)[uid]
 setattr(s, compat.CONTENT_START, getattr(s, compat.CONTENT_START) + 20)
 assert service.read(scene)["cues"][0]["start"] == 21

@@ -14,7 +14,7 @@ from bpy.props import (
     PointerProperty,
     BoolProperty,
 )
-from . import model, service, bridge, compat, festival, design
+from . import model, service, bridge, compat, festival, design, simulation
 
 
 def choices(values):
@@ -60,7 +60,7 @@ class StudioSettings(bpy.types.PropertyGroup):
     name_input: StringProperty(name="Show name", default="Evening study", maxlen=80)
     kind: EnumProperty(name="Effect", items=effect_choices, update=effect_defaults)
     duration: IntProperty(name="Frames", default=56, min=4, max=1200)
-    track: IntProperty(name="Track", default=1, min=1, max=16)
+    track: IntProperty(name="Track", default=1, min=1, max=model.optics.TRACKS)
     size: FloatProperty(name="Radius", default=4, min=0.1, max=30)
     pos: FloatVectorProperty(
         name="Center", subtype="XYZ", default=(0, 0, 6), min=-100, max=100
@@ -71,6 +71,9 @@ class StudioSettings(bpy.types.PropertyGroup):
     end_color: FloatVectorProperty(
         name="End color", subtype="COLOR_GAMMA", default=(1, 0.84, 0.51), min=0, max=1
     )
+    gravity: FloatProperty(name="Gravity", default=1, min=0, max=3)
+    drag: FloatProperty(name="Air drag", default=1, min=0.1, max=3)
+    ember_life: FloatProperty(name="Ember lifetime", default=1, min=0.2, max=1.5)
     seed: IntProperty(name="Variation", default=1, min=0)
     group: StringProperty(name="Group", default="Main", maxlen=80)
     search: StringProperty(name="Find cues", options={"TEXTEDIT_UPDATE"})
@@ -83,7 +86,14 @@ class StudioSettings(bpy.types.PropertyGroup):
     shutter: FloatProperty(name="Motion blur shutter", default=0, min=0, max=1)
     wind: FloatProperty(name="Trail drift", default=0, min=-1, max=1)
     smoke: BoolProperty(name="Cinema smoke", default=True)
+    view_mode: EnumProperty(name="View", items=choices(model.optics.MODES))
     quality: EnumProperty(name="Quality", items=choices(("Preview", "Cinema")))
+
+
+for key, (label, default, low, high) in model.optics.CONTROLS.items():
+    StudioSettings.__annotations__[key] = FloatProperty(
+        name=label, default=float(default), min=float(low), max=float(high)
+    )
 
 
 def settings_dict(u):
@@ -103,6 +113,7 @@ def settings_dict(u):
         size=u.size,
         width=u.width,
         seed=u.seed,
+        **{k: getattr(u, k) for k in model.MOTION},
     )
 
 
@@ -207,6 +218,7 @@ class StudioAction(bpy.types.Operator):
                         "width",
                         "track",
                         "seed",
+                        *model.MOTION,
                         "duration",
                         "group",
                     ):
@@ -256,6 +268,7 @@ class StudioAction(bpy.types.Operator):
                             "exposure",
                             "glow",
                             "shutter",
+                            *model.optics.DEFAULTS,
                         ]
                     },
                 )
@@ -345,7 +358,7 @@ class DropCollection(bpy.types.Operator):
                 dict(
                     filename=dest.name,
                     start=max(1, round(frame)),
-                    track=max(1, min(16, int(channel) - 1)),
+                    track=max(1, min(model.optics.TRACKS, int(channel) - 1)),
                 ),
             )
             return {"FINISHED"}
@@ -489,6 +502,9 @@ class StudioPanel(bpy.types.Panel):
                     b.prop(u, "pos", text="Base")
                 else:
                     b.prop(u, prop)
+            if u.kind in model.PRESETS or u.kind in simulation.PROFILES:
+                for key in model.MOTION:
+                    b.prop(u, key)
             button(b, "add_visual_effect", "Add at playhead")
             row = b.row(align=True)
             button(row, "modify_visual_effect", "Apply to cue")
@@ -538,11 +554,47 @@ class StudioPanel(bpy.types.Panel):
                     text=f"{p['analysis']['bpm']:g} BPM   •   {len(p['analysis']['beats'])} beats"
                 )
             b = l.box()
-            for prop in ["smoke_density", "smoke_drift", "exposure", "glow", "shutter"]:
+            b.label(text="Atmosphere and camera")
+            b.prop(u, "view_mode", expand=True)
+            b.label(text="Motion and smoke")
+            for prop in (
+                "irregularity",
+                "wind",
+                "turbulence",
+                "smoke",
+                "smoke_density",
+                "smoke_drift",
+                "afterglow",
+            ):
                 b.prop(u, prop)
-            b.prop(u, "wind")
-            b.prop(u, "smoke")
-            for prop in ("camera", "environment", "quality"):
+            if u.view_mode == "Photographic":
+                b.prop(u,"ember_density")
+                b.label(text="Sky and distance")
+                for prop in (
+                    "humidity",
+                    "aerosol",
+                    "sky_glow",
+                    "visibility",
+                    "cloud_cover",
+                ):
+                    b.prop(u, prop)
+            b.label(text="Lens and exposure")
+            for prop in ("exposure", "glow", "shutter"):
+                b.prop(u, prop)
+            if u.view_mode == "Photographic":
+                for prop in (
+                    "lens_mm",
+                    "iso",
+                    "latitude",
+                    "highlight_color",
+                    "grain",
+                    "halation",
+                    "diffraction",
+                ):
+                    b.prop(u, prop)
+            b.prop(u, "environment")
+            button(b, "configure_environment", "Apply atmosphere and lens")
+            for prop in ("camera", "quality"):
                 row = b.row(align=True)
                 row.prop(u, prop)
                 button(row, "configure_" + prop, "Apply")

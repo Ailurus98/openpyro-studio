@@ -20,7 +20,7 @@ from .schema import (
     Collections,
 )
 
-app = MCPServer("OpenPyro Fireworks Studio", version="0.5.0")
+app = MCPServer("OpenPyro Fireworks Studio", version="0.7.5")
 
 
 class CueChanges(BaseModel):
@@ -28,11 +28,14 @@ class CueChanges(BaseModel):
     kind: str | None = None
     start: int | None = Field(None, ge=1, le=21600)
     duration: int | None = Field(None, ge=4, le=1200)
-    track: int | None = Field(None, ge=1, le=16)
+    track: int | None = Field(None, ge=1, le=48)
     seed: int | None = Field(None, ge=0, le=2147483647)
     x: float | None = Field(None, ge=-100, le=100)
     y: float | None = Field(None, ge=-100, le=100)
     z: float | None = Field(None, ge=-100, le=100)
+    gravity: float | None = Field(None, ge=0, le=3)
+    drag: float | None = Field(None, ge=0.1, le=3)
+    ember_life: float | None = Field(None, ge=0.2, le=1.5)
     width: float | None = Field(None, ge=0.05, le=12)
     size: float | None = Field(None, ge=0.1, le=30)
     color: str | None = Field(None, pattern="^#[0-9A-Fa-f]{6}$")
@@ -101,6 +104,9 @@ def add_visual_effect(
     y: float = 0,
     z: float = 6,
     size: float = 4,
+    gravity: float = 1,
+    drag: float = 1,
+    ember_life: float = 1,
     width: float = 0.85,
     color: str = "#ff9971",
     end_color: str = "#ffd781",
@@ -167,8 +173,25 @@ def configure_environment(
     exposure: float | None = None,
     glow: float | None = None,
     shutter: float | None = None,
+    view_mode: Literal["Designer", "Photographic"] | None = None,
+    ember_density: float | None = None,
+    irregularity: float | None = None,
+    turbulence: float | None = None,
+    afterglow: float | None = None,
+    humidity: float | None = None,
+    aerosol: float | None = None,
+    sky_glow: float | None = None,
+    visibility: float | None = None,
+    cloud_cover: float | None = None,
+    lens_mm: float | None = None,
+    iso: float | None = None,
+    latitude: float | None = None,
+    highlight_color: float | None = None,
+    grain: float | None = None,
+    halation: float | None = None,
+    diffraction: float | None = None,
 ) -> Show:
-    """Set the scene sky."""
+    """Set sky, particle variation, smoke, wind and photographic response."""
     return call("configure_environment", **locals())
 
 

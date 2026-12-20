@@ -209,7 +209,7 @@ def timeline_preview(p, doc):
         track = next(
             (
                 n
-                for n in range(1, 17)
+                for n in range(1, model.optics.TRACKS + 1)
                 if all(
                     c["track"] != n
                     or c["start"] >= start + duration

@@ -8,7 +8,7 @@ import bpy
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
-from openpyro import service, model
+from openpyro import service, model, particles
 
 dest = Path(os.environ["OPENPYRO_LIBRARY_OUT"])
 dest.mkdir(parents=True, exist_ok=True)
@@ -36,10 +36,11 @@ for index, kind in enumerate(model.KINDS):
     c = p["cues"][-1]
     scene.camera.location.z = 2.7 if flame else 6.8
     scene.camera.data.lens = 145 if flame else 82
-    scene.frame_set(5 if kind == "Flame Burst" else 31)
+    scene.frame_set(5 if kind == "Flame Burst" else 38 if kind in particles.GHOSTS else 31)
     file = thumbs / (kind + ".png")
     scene.render.filepath = str(file)
-    bpy.ops.render.render(write_still=True, scene=scene.name)
+    if not file.exists() or not os.environ.get("OPENPYRO_REUSE_ICONS"):
+        bpy.ops.render.render(write_still=True, scene=scene.name)
     obj = next(o for o in scene.objects if o.get("openpyro_id") == c["id"])
     deps = bpy.context.evaluated_depsgraph_get()
     baked = bpy.data.meshes.new_from_object(obj.evaluated_get(deps), depsgraph=deps)

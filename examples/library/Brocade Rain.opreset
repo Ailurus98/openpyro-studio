@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "name": "Brocade Rain",
+  "fps": 24,
+  "cues": [
+    {
+      "id": "3c7ff14cf59d4d46a97d49d2d60da1d1",
+      "kind": "Brocade Rain",
+      "start": 1,
+      "duration": 64,
+      "track": 1,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 6,
+      "size": 4.0,
+      "width": 0.85,
+      "color": "#ee8dff",
+      "end_color": "#ffddaa",
+      "seed": 7,
+      "group": "Main"
+    }
+  ],
+  "environment": "Night",
+  "camera": "Audience",
+  "quality": "Preview",
+  "wind": 0.0,
+  "smoke": true,
+  "audio_start": 1,
+  "audio_in": 0,
+  "audio_out": 0,
+  "audio": null,
+  "analysis": null,
+  "effects": {},
+  "markers": [],
+  "revision": "",
+  "smoke_density": 0.75,
+  "smoke_drift": 0.45,
+  "exposure": -0.45,
+  "glow": 0.22,
+  "shutter": 0.0,
+  "minimum_end": 1
+}

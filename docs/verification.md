@@ -1,5 +1,37 @@
 # Release verification
 
+## 0.7.5 · Aerial variation
+
+On Windows with Blender 4.5.3 LTS the extension ZIP validated and all 32 tests passed, including live MCP and the CPU film tests. Native Blender, stage, graphics and waterfront checks passed. The rebuilt 57-cue scene reopened and evaluated through frame 336 and back to 181. The new tests cover launch spacing, weight-dependent descent, late glints, smaller fragments and highlight rolloff.
+
+## 0.7.4 · Aerial motion and water
+
+On Windows, the ZIP validated and installed on Blender 4.5.17 and 5.2.5 LTS. Each passed the native waterfront, graphics and animation checks plus 22 Python tests including live MCP. The three optional film tests were skipped in those isolated environments and passed separately with OpenCV and Numba installed. Cases include analytic free fall, drag in moving air, shell descent, ascent slowdown, continuous long streaks, reflection from a source above the image and timing of smoke formation.
+
+Both builds evaluated the 57-cue scene, including a backwards seek to 181. The scene contains 216,620 detached embers over its duration. A seven-sample Cycles render of frame 85 was checked at full size. Both CPU film videos decoded for all 336 frames at 1920 × 1080 and 48 fps. The [guide](harbor-motion.md) describes the approximations.
+
+## 0.7.3 · Gradual smoke
+
+Blender 4.5.17 and 5.2.5 LTS validated the extension and passed the graphics and waterfront checks on Windows. The installed extension tests passed on both builds. The separate Numba test ran in the film environment. It checks the same deposition times at 24 and 48 fps, early extinction, gradual density, persistence, expiry and backward seeks.
+
+Both Silver Drift and Harbor Flight were regenerated in 4.5 and reopened in 5.2. The camera and driver checks passed. [Smoke timing](smoke.md) describes how to inspect the transition.
+
+## 0.7.2 · Detached embers
+
+On Windows, Blender 4.5.17 and 5.2.5 LTS each validated and installed the extension in a disposable profile. Each passed 20 Python tests including the live MCP session. Blender checks covered the waterfront, graphics controls, animated geometry, frame seeking and video export. The new tests check the divergence of the velocity field, release positions, lifetimes, stable subsampling and controls.
+
+Harbor Flight generated 199,259 secondary sparks across 57 cues. Silver Drift generated 61,083 across 13 cues. These are totals across the timeline. The flight scene passed camera pose, focal length and object driver checks at seven distinct frames on both builds. A glow edit kept the 250-frame flight active. Silver Drift retained smoke at frame 288 with no visible burst geometry. Blender 5.2 reports deprecation warnings for two Sequencer timing properties when opening the 4.5 scenes.
+
+All three silent film outputs decoded fully at 1920 × 1080 and 48 fps. Harbor Flight and its comparison each have 250 frames and Silver Drift has 288. No blank or identical consecutive frames were detected. See [Detached embers](spark-transport.md) for the reference videos, papers and differences between Cycles and the CPU film renderer.
+
+## 0.7.1 · Waterfront
+
+On Windows, the extension ZIP validated and installed in disposable Blender 4.5.17 and 5.2.5 LTS profiles. Each build passed 16 Python tests including the live MCP round trip. Native checks covered preset animation, graphics controls, stage edits, custom effects, show review, switching between Designer and Photographic modes, moving climbs with their cue and seeking backward through smoke.
+
+Both versions reopened the same 57-cue 4.5 file with all sampled object drivers valid. The first climb is visible at frame 4 and the first core at frame 5. At frame 336 the aerial and ascent meshes have no vertices, while smoke volumes still have nonzero density. A five-sample 1920 × 1080 Cycles check at frame 184 took about seven minutes on the test CPU. The separate CPU film pass produced 336 decodable frames at 1920 × 1080 and 48 fps.
+
+The [Waterfront guide](waterfront.md) explains the differences between the native scene and the example video.
+
 ## 0.3.0 · Stage and visuals
 
 Verified on Windows x64 with Blender 5.2.5 LTS and 4.5.17 LTS. Both builds validated the extension ZIP, installed it in disposable profiles, and passed eight unit and live MCP tests. The Blender checks covered all 17 effects, forward and backward seeks, visibility outside each cue, timeline moves, still rendering, and movie export with an audio offset.
@@ -29,7 +61,7 @@ OpenPyro Studio 0.1.0 engineering preview. Local qualification completed on Wind
 | Example delivery | Blender 5.2.5 rendered the Afterglow video at 1280 × 720, 24 fps, 128 frames. FFprobe identified H.264 and AAC. Independent FFmpeg decoding measured a nonzero audio peak of 8,496 in signed 16-bit PCM and bright pixels in the frame sampled at 1.46 seconds. |
 | CI | The repository defines the Linux, macOS and Windows matrix. Remote runner results and interactive testing on macOS and Linux are outstanding. |
 
-## Performance sample
+## Historical performance sample before 0.7.1
 
 The benchmark builds 64 cues distributed across the eleven families, measures 30 individual Chrysanthemum path constructions, and seeks through 33 frames with dependency-graph updates. Local CPU was an Intel Core i7-1355U. Blender used six worker threads. Values below are from one run per release and exclude viewport drawing and disk encoding.
 
@@ -42,7 +74,7 @@ Rendering and animation evaluation use Blender's native engine. These measuremen
 
 ## Release limits
 
-- The implemented envelope is 512 cues, 16 visual tracks and 21,600 frames. The measured workload was 64 cues. Sustained playback frame rate depends on the graphics hardware, materials and visible cue density.
+- The implemented envelope is 512 cues, 48 visual tracks and 21,600 frames. The measured workload was 64 cues. Sustained playback frame rate depends on the graphics hardware, materials and visible cue density.
 - Tempo and section detection use a global pulse estimate and energy changes. Changing-tempo recordings, syncopation and quiet passages can need manual timing. A professional music corpus and reference-footage comparison remain outstanding.
 - Rendering and analysis execute synchronously. The editor can remain busy while a long export finishes. MCP render calls wait up to 30 minutes. A timeout can occur after Blender has accepted a job.
 - The portable show format carries authored cues, soundtrack, timing, camera preset and environment settings. Use a native Blender file for custom models, advanced mixer settings and manual node edits. Imported community presets use the same validated cue schema.

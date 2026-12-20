@@ -1,8 +1,8 @@
 schema_version = "1.0.0"
 id = "openpyro_studio"
-version = "0.5.0"
+version = "0.7.5"
 name = "OpenPyro Fireworks Studio"
-tagline = "Choreograph and render virtual fireworks with music"
+tagline = "Design 3D fireworks shows, sync to music and render video"
 maintainer = "OpenPyro Fireworks Studio contributors"
 type = "add-on"
 tags = ["Animation", "Sequencer"]

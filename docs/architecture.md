@@ -30,3 +30,9 @@ The choreography scene renders its camera and compositor independently of its cu
 ## 007 • Imported animation and Harbor camera
 
 The path sampler accepts procedural families and four bundled XYZ animation clips. A bounded cache holds the decoded tracks. Both sources feed the same cue meshes, Geometry Nodes graph and strip timing. The Harbor preset samples a shared camera function into native camera and lens keyframes. Blender stores the bridge, city and water as editable meshes. The optional Breakwater film renderer consumes the same cue archive, shot function and tracks with a separate light and reflection model. Its Python packages are only needed to reproduce the film pass. See the [Breakwater guide](breakwater.md).
+
+## 008 • Waterfront motion and photography
+
+`simulation.py` uses the original paths as direction guides and evaluates each stroke at 65 evenly spaced times over its cue. The show, stroke and smoke streams are deterministic. A separate seed per stroke keeps a missing spark from changing all the later ones. The native Geometry Nodes graph stores the true position, trims a straight proxy by elapsed time and restores the trajectory. That makes slow turns and fast starts follow the same clock. A cue strip drives the ascent, spill light and local volumes. The compositor handles optical effects independently.
+
+`optics.py` defines scene controls and the Waterfront camera path. `skyline.py` describes the shared architecture. The optional film renderer builds a world-space smoke grid for each requested frame, then samples transmission at each spark's depth. This permits backward seeks without simulation caches. The [Waterfront guide](waterfront.md) covers the rendering differences.

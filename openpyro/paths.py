@@ -1,11 +1,13 @@
 """Seeded artistic path sampling in local design space."""
 
-from functools import lru_cache
 import gzip
-from math import sin, cos, pi, sqrt
+import struct
+from functools import lru_cache
+from math import cos, pi, sin, sqrt
 from pathlib import Path
 from random import Random
-import struct
+
+from . import particles
 
 IMPORTED = ("Kamuro", "Dahlia", "Pistil", "Spider")
 
@@ -42,8 +44,67 @@ COUNTS = {
 }
 
 
-def strokes(kind, seed):
+FANS = ("Gold Fan", "Silver Arches")
+CROWNS = ("Waterfall Shell", "Brocade Crown")
+
+
+def fan_paths(kind, rng):
+    # A coherent leading stroke surrounded by a widening spray of cinders.
+    arches = kind == "Silver Arches"
+    for arm in range(-4, 5):
+        angle = arm * (0.29 if arches else 0.235)
+        reach = rng.uniform(0.94, 1.06)
+        depth = rng.uniform(-0.14, 0.14)
+        for index in range(13):
+            scatter = 0 if not index else rng.uniform(0.006, 0.047)
+            phase = rng.random() * 2 * pi
+            speed = reach * (rng.uniform(0.77, 1) if index else 1)
+            points = []
+            for j in range(41):
+                t = j / 40
+                f = speed * t * (1.45 - 0.34 * t)
+                spread = scatter * t**1.4
+                points.append(
+                    (
+                        sin(angle) * f + spread * cos(phase),
+                        depth * f + spread * sin(phase),
+                        cos(angle * 0.73) * f
+                        - (0.57 if arches else 0.21) * t * t
+                        - spread,
+                    )
+                )
+            yield points
+
+
+def crown_paths(kind, rng):
+    lace = kind == "Brocade Crown"
+    for i in range(156 if lace else 96):
+        a = i * 2.39996 + rng.uniform(-0.08, 0.08)
+        h = rng.uniform(-0.64, 1) if lace else rng.uniform(0.36, 0.92)
+        r = sqrt(1 - h * h) * rng.uniform(0.77, 1.05)
+        fall = rng.uniform(0.55, 0.95) if lace else rng.uniform(0.84, 1.18)
+        points = []
+        for j in range(41):
+            t = j / 40
+            f = 1 - (1 - t) ** 1.85
+            theta = a + 0.045 * t * sin(8 * t + a)
+            points.append(
+                (r * cos(theta) * f, r * sin(theta) * f, h * f - fall * t * t)
+            )
+        yield points
+
+
+def strokes(kind, seed, gravity=1.0, drag=1.0):
     rng = Random(seed)
+    if kind in particles.PRESETS:
+        yield from particles.paths(kind, rng, gravity, drag)
+        return
+    if kind in FANS:
+        yield from fan_paths(kind, rng)
+        return
+    if kind in CROWNS:
+        yield from crown_paths(kind, rng)
+        return
     if kind in IMPORTED:
         angle = rng.uniform(0, 2 * pi)
         ca, sa = cos(angle) / 15000, sin(angle) / 15000

@@ -155,6 +155,27 @@ def sync(scene, p, old=None):
     next_ids = {c["id"] for c in p["cues"]}
     ed = scene.sequence_editor
     scene.render.fps = p["fps"]
+    scene["openpyro_ember_density"] = (
+        p["ember_density"] if p["view_mode"] == "Photographic" else 0.0
+    )
+    scene["openpyro_wind"] = p["wind"]
+    scene["openpyro_variation"] = p["irregularity"]
+    scene["openpyro_turbulence"] = p["turbulence"]
+    scene["openpyro_waterfront"] = p["camera"] == "Waterfront"
+    refresh_motion = old and (
+        any(
+            old.get(k) != p[k]
+            for k in (
+                "irregularity",
+                "turbulence",
+                "view_mode",
+                "ember_density",
+                "wind",
+                "fps",
+            )
+        )
+        or (old["camera"] == "Waterfront") != scene["openpyro_waterfront"]
+    )
     # Remove changed strips first so valid batch moves can exchange occupied slots.
     for uid in set(by_id) | set(objects):
         if uid in next_ids and uid in before:
@@ -172,6 +193,9 @@ def sync(scene, p, old=None):
             and key in by_id
             and old["effects"].get(c["kind"]) == p["effects"].get(c["kind"])
         ):
+            if refresh_motion and c["kind"] in visuals.simulation.PROFILES:
+                visuals.drop_visual(objects[key])
+                objects[key] = visuals.make_visual(scene, c, by_id[key], p["effects"])
             continue
         if key in objects:
             visuals.drop_visual(objects.pop(key))
@@ -213,6 +237,8 @@ def new_scene(p):
     scene = bpy.data.scenes.new(p["name"])
     try:
         visuals.setup(scene)
+        if p["camera"] == "Waterfront":
+            scene.render.resolution_x, scene.render.resolution_y = 1920, 1080
         sync(scene, p)
     except Exception:
         bpy.data.scenes.remove(scene)
@@ -404,7 +430,7 @@ def execute(op, args=None):
         return load(**a)
     if op == "documentation":
         return {
-            "guide": "Create a show, add cues on tracks 1-16, scrub the playhead and render. Frames start at 1. Save .opyro archives in the exchange folder.",
+            "guide": "Create a show, add cues on tracks 1-48, scrub the playhead and render. Frames start at 1. Save .opyro archives in the exchange folder.",
             "exchange": str(exchange()),
         }
     if op == "validate_project":
@@ -587,6 +613,7 @@ def execute(op, args=None):
             "glow",
             "exposure",
             "shutter",
+            *model.optics.DEFAULTS,
         ):
             if a.get(key) is not None:
                 q[key] = a[key]
@@ -632,7 +659,7 @@ def execute(op, args=None):
             duration = min(48, model.LAST_FRAME - start + 1)
             if duration < 4:
                 continue
-            for track in range(1, 17):
+            for track in range(1, model.optics.TRACKS + 1):
                 if all(
                     c["track"] != track
                     or start + duration <= c["start"]

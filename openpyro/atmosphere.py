@@ -1,32 +1,111 @@
 """Overlapping, frame-addressable Cinema smoke volumes."""
 
+import itertools
+
 import bpy
+from mathutils import Vector
+
+from . import embers, smoke, compat
 
 
-def attach(scene, parent, strip, material, drive):
-    mesh = bpy.data.meshes.new("Smoke bounds")
-    mesh.from_pydata(
-        [(x, y, z) for z in (-1, 1) for y in (-1, 1) for x in (-1, 1)],
-        [],
-        [
-            (0, 2, 3, 1),
-            (4, 5, 7, 6),
-            (0, 1, 5, 4),
-            (2, 6, 7, 3),
-            (0, 4, 6, 2),
-            (1, 3, 7, 5),
-        ],
+def wake(scene, parent, strip, material, drive, path, length, speed):
+    # Trim Curve advances by arc length. Invert its easing for deposition time.
+    points = list(map(Vector, path))
+    distances = [0.0]
+    for a, b in itertools.pairwise(points):
+        distances.append(distances[-1] + (b - a).length)
+    for i in range(0, len(points) - 1, 8):
+        j = min(i + 8, len(points) - 1)
+        fraction = distances[(i + j) // 2] / distances[-1]
+        birth = 1 - (1 - fraction / (1 + length)) ** (1 / speed)
+        attach(
+            scene,
+            parent,
+            strip,
+            material,
+            drive,
+            (points[i] + points[j]) / 2,
+            points[j] - points[i],
+            birth,
+            ((i + j) * 0.5 / (len(points) - 1)) ** 2,
+        )
+
+
+def attach(
+    scene,
+    parent,
+    strip,
+    material,
+    drive,
+    center=None,
+    axis=None,
+    birth=0,
+    wind_factor=0,
+    advance=0,
+    seed=0,
+    ground=False,
+):
+    mesh = next(
+        (
+            m
+            for m in bpy.data.meshes
+            if m.get("openpyro_bounds") and m.materials and m.materials[0] == material
+        ),
+        None,
     )
-    mesh.materials.append(material)
+    if mesh is None:
+        mesh = bpy.data.meshes.new("Smoke bounds")
+        mesh.from_pydata(
+            [(x, y, z) for z in (-1, 1) for y in (-1, 1) for x in (-1, 1)],
+            [],
+            [
+                (0, 2, 3, 1),
+                (4, 5, 7, 6),
+                (0, 1, 5, 4),
+                (2, 6, 7, 3),
+                (0, 4, 6, 2),
+                (1, 3, 7, 5),
+            ],
+        )
+        mesh.materials.append(material)
+        mesh["openpyro_bounds"] = True
     puff = bpy.data.objects.new("Drifting burst smoke", mesh)
     scene.collection.objects.link(puff)
     puff["openpyro_smoke"] = True
     puff.parent = parent
+    puff.color = (0.12, 0.15, 0.21, 1) if axis is not None else (0, 0, 0, 1)
     puff.display_type = "WIRE"
     fps = scene.render.fps
-    age = f"max(0,(frame-begin)/{fps})"
+    elapsed = (
+        f"(frame-begin+{advance:.4f})"
+        if advance
+        else f"(frame-begin-{birth:.5f}*(span-1))"
+    )
+    age = f"max(0,{elapsed}/{fps})"
+
+    # Native volumes use a bounded local sample of the same field as the
+    # particles. Keep drivers short, self-contained and bake-free.
+    push = [""] * 3
+    if not ground and "openpyro_embers" in parent:
+        scale = parent.scale.x
+        pos = parent.location.copy()
+        if center is not None:
+            pos += center * scale
+        v = embers.curl(
+            tuple(pos), (birth * (getattr(strip, compat.DURATION) - 1) - advance) / fps
+        )
+        push = [f"+({0.35 * x / scale:.5f})*gust*(1-exp(-{age}))" for x in v]
+
+    def bind(driver, key, name):
+        var = driver.variables.new()
+        var.name = name
+        var.targets[0].id_type = "SCENE"
+        var.targets[0].id = scene
+        var.targets[0].data_path = f'["{key}"]'
 
     def animate(prop, index, expr, setting=None):
+        if prop == "location":
+            expr += push[index]
         driver = puff.driver_add(prop, index).driver
         if setting:
             var = driver.variables.new()
@@ -34,27 +113,84 @@ def attach(scene, parent, strip, material, drive):
             var.targets[0].id_type = "SCENE"
             var.targets[0].id = scene
             var.targets[0].data_path = f'["{setting}"]'
+        for name, key in (
+            ("linger", "openpyro_linger"),
+            ("gust", "openpyro_turbulence"),
+            ("flow", "openpyro_wind"),
+        ):
+            if name in expr:
+                bind(driver, key, name)
         drive(driver, scene, strip, expr)
+        return driver
 
-    animate("location", 0, f"setting*{age}*.33", "smoke_drift")
-    animate("location", 2, f".08*{age}")
-    for i, factor in enumerate((0.82, 0.60, 0.48)):
-        animate("scale", i, f"{factor}*(.18+min(3,{age})*.71)")
-    animate(
-        "color",
-        3,
-        f"setting*min(1,{age}*5)*max(0,1-max(0,frame-begin-span)/{fps * 2.4})",
-        "smoke_density",
-    )
+    if ground:
+        puff.name = "Spreading lift exhaust"
+        scale = parent.scale.x
+        puff.location = center
+        animate(
+            "location", 0, f"{center.x}+(setting*.14+flow*.25)*{age}", "smoke_drift"
+        )
+        animate("location", 2, f"{center.z}+(.12*{age}-.1*(1-exp(-22*{age})))/{scale}")
+        for i in (0, 1):
+            animate("scale", i, f"(.09+.81*(1-exp(-7*{age}))+.16*{age})/{scale}")
+        animate("scale", 2, f"(.085+.2*{age})/{scale}")
+        formation = smoke.Formation(0.0, 0.105)
+        alpha = f"{formation.driver(age)}*max(0,1-{age}/(.8+linger))**2"
+    elif center is None:
+        formation = smoke.burst(seed)
+        phase = round(parent.location.x * 0.71 + parent.location.z * 0.3, 4)
+        animate(
+            "location",
+            0,
+            f"(setting*.14+flow*.25)*{age}+.036*gust*sin({phase}+{age})*{age}",
+            "smoke_drift",
+        )
+        animate("location", 1, f".037*gust*{age}*cos({phase}+1.2*{age})")
+        animate("location", 2, f".24*(1-exp(-.71*{age}))+.024*{age}")
+        for i, factor in enumerate((0.82, 0.60, 0.48)):
+            animate("scale", i, f"{factor}*(.044+.64*(1-exp(-6.8*{age}))+.09*{age})")
+        alpha = f"{formation.driver(age)}*max(0,1-max(0,frame-begin-(span-1))/({fps}*linger))**1.55/(1+.35*{age})"
+    else:
+        formation = smoke.LIFT if advance else smoke.WAKE
+        puff.name = "Cooling smoke trail"
+        # Adjacent wisps curl at different rates as they expand.
+        phase = round(11 * center.x + 7 * center.z, 4)
+        animate("location", 1, f"{center.y}+.032*gust*{age}*sin({phase}+2*{age})")
+        puff.rotation_euler = axis.to_track_quat("Z", "Y").to_euler()
+        puff.location = center
+        driver = animate(
+            "location",
+            0,
+            f"{center.x}+wind*{wind_factor}+(setting*.14+flow*.25)*{age}",
+            "smoke_drift",
+        )
+        wind = driver.variables.new()
+        wind.name = "wind"
+        wind.targets[0].id_type = "SCENE"
+        wind.targets[0].id = scene
+        wind.targets[0].data_path = '["openpyro_wind"]'
+
+        animate(
+            "location", 2, f"{center.z}+(.055+.024*gust*cos({phase}+1.7*{age}))*{age}"
+        )
+        for i in (0, 1):
+            animate("scale", i, f".021+(.048+.009*sin({phase}+{i * 2}+{age}))*{age}")
+        animate("scale", 2, f"{axis.length * 0.91}+.044*{age}")
+        alpha = f"{formation.driver(age)}*max(0,1-{age}/(.8+linger))**2"
+    animate("color", 3, f"setting*{alpha}", "smoke_density")
     drv = puff.driver_add("hide_render").driver
     var = drv.variables.new()
     var.name = "enabled"
     var.targets[0].id_type = "SCENE"
     var.targets[0].id = scene
     var.targets[0].data_path = '["openpyro_volumes"]'
+    bind(drv, "openpyro_linger", "linger")
+    expired = f"frame>=begin+(span-1)+{fps}*linger"
+    if center is not None:
+        expired += f" or {elapsed}>={fps}*(.8+linger)"
     drive(
         drv,
         scene,
         strip,
-        f"not enabled or frame<begin or frame>=begin+span+{fps * 2.4}",
+        f"not enabled or {elapsed}<{fps * formation.delay:.5f} or {expired}",
     )
