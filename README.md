@@ -1,12 +1,14 @@
 # OpenPyro | 3D Fireworks Simulator & Show Designer for Blender
 
-**[Download the Blender extension](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/openpyro_studio-0.7.5.zip)** · [Watch the 18-second trailer](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/OpenPyro-Fireworks-Trailer.mp4) · [Get the editable show](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/Harbor-Lights.opyro)
+**[Download the Blender extension](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/openpyro_studio-0.7.5.zip)** · [Watch Sky Run with sound](https://raw.githubusercontent.com/Ailurus98/openpyro-studio/main/examples/Sky-Run-preview.mp4) · [Get the editable Harbor Lights show](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/Harbor-Lights.opyro)
 
 OpenPyro is a free, open-source fireworks animation app that runs inside **Blender 4.5 or 5.2 LTS**. Choose from 51 effects, sync bursts to music and export a 3D fireworks show as an MP4. The Blender add-on runs offline.
 
-[![Harbor Lights animation showing gold willow trails, colored aerial shells and reflections above the waterfront](examples/OpenPyro-Fireworks.webp)](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/OpenPyro-Fireworks-Trailer.mp4)
+[![Sky Run, a first-person flight through flame jets, aerial shells and falling golden embers](examples/Sky-Run-preview.webp)](https://raw.githubusercontent.com/Ailurus98/openpyro-studio/main/examples/Sky-Run-preview.mp4)
 
-*Harbor Lights* uses 57 editable cues. The trailer combines the [CPU film renderer](docs/harbor-motion.md) with an original score and a visualization of the cue timeline. Blender uses its own materials, smoke and lighting. [Open the same show in Blender](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/Harbor-Lights.blend) to see the difference.
+**[Sky Run • 23 seconds • 720p with stereo sound](https://raw.githubusercontent.com/Ailurus98/openpyro-studio/main/examples/Sky-Run-preview.mp4)** follows a drone through all 51 effects. [See how the flight was rendered](docs/sky-run.md).
+
+For a waterfront show with 57 editable cues, [watch Harbor Lights](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/OpenPyro-Fireworks-Trailer.mp4) or [open it in Blender](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/Harbor-Lights.blend).
 
 ## Make your first fireworks show
 
