@@ -5,16 +5,62 @@ import os
 import platform
 import subprocess
 import sys
+import shutil
+import time
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 
 
+SOURCES = (
+    "https://download.blender.org/release/",
+    "https://mirrors.dotsrc.org/blender/release/",
+    "https://ftp.halifax.rwth-aachen.de/blender/release/",
+)
+
+
+def fetch(version, name, target=None, digest=None, archive=None):
+    directory = "Blender" + ".".join(version.split(".")[:2]) + "/"
+    # Only the publisher can supply checksums. Mirrors serve archives only.
+    sources = SOURCES[:1] if target is None else SOURCES
+    for attempt in range(3):
+        if attempt:
+            time.sleep(4 ** attempt)
+        for source in sources:
+            url = source + directory + name
+            request = urllib.request.Request(url, headers={"User-Agent": "OpenPyro-CI/1.0"})
+            try:
+                with urllib.request.urlopen(request, timeout=90) as response:
+                    if target is None:
+                        data = response.read().decode()
+                        for line in data.splitlines():
+                            parts = line.split()
+                            if len(parts) == 2 and parts[1].lstrip("*") == archive:
+                                if len(bytes.fromhex(parts[0])) == 32:
+                                    return parts[0].lower()
+                        raise ValueError(f"No valid checksum for {archive}")
+                    partial = target.with_name(name + ".part")
+                    try:
+                        with partial.open("wb") as out:
+                            shutil.copyfileobj(response, out)
+                        if checksum(partial) != digest:
+                            raise ValueError("Blender archive checksum mismatch")
+                        partial.replace(target)
+                        return
+                    finally:
+                        partial.unlink(missing_ok=True)
+            except (OSError, HTTPException, ValueError) as error:
+                print(f"Attempt {attempt + 1}: {url}: {error}", flush=True)
+                last_error = error
+    raise RuntimeError(f"Could not download {name}") from last_error
+
+
+def checksum(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def install(version, cache):
-    base = (
-        "https://download.blender.org/release/Blender"
-        + ".".join(version.split(".")[:2])
-        + "/"
-    )
     system = platform.system()
     arm = platform.machine().lower() in ("arm64", "aarch64")
     suffix = {
@@ -26,22 +72,9 @@ def install(version, cache):
     dest = cache / version
     dest.mkdir(parents=True, exist_ok=True)
     file = dest / name
-    checks = (
-        urllib.request.urlopen(base + "blender-" + version + ".sha256", timeout=60)
-        .read()
-        .decode()
-    )
-    digest = next(
-        line.split()[0] for line in checks.splitlines() if line.endswith(name)
-    )
-    if (
-        not file.exists()
-        or hashlib.file_digest(file.open("rb"), "sha256").hexdigest() != digest
-    ):
-        urllib.request.urlretrieve(base + name, file)
-        with file.open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != digest:
-                raise ValueError("Blender archive checksum mismatch")
+    digest = fetch(version, "blender-" + version + ".sha256", archive=name)
+    if not file.exists() or checksum(file) != digest:
+        fetch(version, name, file, digest)
     if system == "Darwin":
         mount = dest / "mount"
         mount.mkdir(exist_ok=True)
