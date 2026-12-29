@@ -5,8 +5,8 @@ import re
 import uuid
 from copy import deepcopy
 
+from . import optics, physics
 from .particles import PRESETS
-from . import optics
 
 CAMERAS = ("Audience", "Wide", "Orbit", "Harbor", "Stage View", "Waterfront")
 
@@ -92,6 +92,7 @@ def project(name="Untitled show", fps=24):
         "environment": "Night",
         "camera": "Audience",
         "quality": "Preview",
+        "physics": {},
         "wind": 0.0,
         "smoke": True,
         "audio_start": 1,
@@ -142,6 +143,7 @@ def validate(p):
     if isinstance(p, dict) and p.get("version") == 2:
         p = {
             **optics.DEFAULTS,
+            "physics": {},
             "audio_in": 0,
             "audio_out": 0,
             "effects": {},
@@ -177,6 +179,9 @@ def validate(p):
     for key, (_, _, low, high) in optics.CONTROLS.items():
         number(p[key], low, high, key)
     title(p["name"])
+    physics.validate(p["physics"])
+    if set(p["physics"].get("families") or {}) - set(KINDS):
+        raise ValueError("Unknown simulation family")
     design.validate_library(p["effects"])
     integer(p["minimum_end"], 1, LAST_FRAME, "show end")
     if p["revision"] != "":
@@ -213,7 +218,7 @@ def validate(p):
         integer(p[key], 0, LAST_FRAME, key)
     if p["audio"] is not None:
         if not isinstance(p["audio"], str) or not re.fullmatch(
-            r"[\w -]{1,90}\.(wav|mp3|flac|ogg)", p["audio"], re.I
+            r"[\w -]{1,90}\.(wav|mp3|flac|ogg)", p["audio"], re.IGNORECASE
         ):
             raise ValueError("Use a WAV, MP3, FLAC or OGG asset name")
     a = p["analysis"]

@@ -92,6 +92,7 @@ class Show(BaseModel):
     name: str
     fps: int
     cues: list[VisualCue]
+    physics: dict = {}
     effects: dict
     markers: list[dict]
     revision: str

@@ -190,8 +190,9 @@ def configure_environment(
     grain: float | None = None,
     halation: float | None = None,
     diffraction: float | None = None,
+    physics: dict | None = None,
 ) -> Show:
-    """Set sky, particle variation, smoke, wind and photographic response."""
+    """Set environment and optional validated physics controls. Pass {} to reset physics."""
     return call("configure_environment", **locals())
 
 

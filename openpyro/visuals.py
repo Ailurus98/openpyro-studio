@@ -18,6 +18,7 @@ from . import (
     optics,
     particles,
     photography,
+    physics,
     simulation,
 )
 from .paths import CROWNS, FANS, strokes
@@ -367,7 +368,17 @@ def smoke_material(shell=False):
     noise.inputs["Roughness"].default_value = 0.68
     noise.inputs["Distortion"].default_value = 0.45
     coord = n.new("ShaderNodeTexCoord")
-    link(coord.outputs["Object"], noise.inputs["Vector"])
+    # Stable per-volume phase avoids stamping identical puff interiors.
+    offset = n.new("ShaderNodeVectorMath")
+    offset.operation = "ADD"
+    shift = n.new("ShaderNodeVectorMath")
+    shift.operation = "SCALE"
+    shift.inputs[0].default_value = (7.1, -9.3, 5.2)
+    info = n.new("ShaderNodeObjectInfo")
+    link(info.outputs["Random"], shift.inputs["Scale"])
+    link(coord.outputs["Object"], offset.inputs[0])
+    link(shift.outputs[0], offset.inputs[1])
+    link(offset.outputs[0], noise.inputs["Vector"])
     density = n.new("ShaderNodeValToRGB")
     for e, pos, val in zip(density.color_ramp.elements, (0.39, 0.65), (0, 0.55)):
         e.position, e.color = pos, (val, val, val, 1)
@@ -407,7 +418,6 @@ def smoke_material(shell=False):
     strength = n.new("ShaderNodeMath")
     strength.operation = "MULTIPLY"
     link(softened.outputs[0], strength.inputs[0])
-    info = n.new("ShaderNodeObjectInfo")
     link(info.outputs["Alpha"], strength.inputs[1])
     link(strength.outputs[0], vol.inputs["Density"])
     out = n.new("ShaderNodeOutputMaterial")
@@ -482,7 +492,9 @@ def timed_object(scene, c, strip, paths, width, phase, fragments=None):
         data["spark_age"].extend(j / (n - 1) for j in range(n))
         data["spark_energy"].extend(gain * v for v in path.energy)
         data["spark_heat"].extend(path.heat)
-        data["spark_radius"].extend([path.width * core_radius] * n)
+        data["spark_radius"].extend(
+            path.width * core_radius * (1 - 0.36 * np.asarray(path.heat))
+        )
         data["cooling"].extend([path.tail] * n)
     data["release"] = np.zeros(len(verts), dtype="f")
     data["burn_span"] = np.ones(len(verts), dtype="f")
@@ -501,7 +513,7 @@ def timed_object(scene, c, strip, paths, width, phase, fragments=None):
             + f.duration[:, None] * np.linspace(0, 1, n),
             "spark_energy": f.energy * 19.5,
             "spark_heat": f.heat,
-            "spark_radius": np.repeat(f.radius * 0.80, n),
+            "spark_radius": f.radius[:, None] * 0.80 * (1 - 0.36 * f.heat),
             "cooling": np.repeat(f.tail, n),
         }
         for name, values in attrs.items():
@@ -533,7 +545,9 @@ def timed_object(scene, c, strip, paths, width, phase, fragments=None):
         s.name: s.identifier for s in group.interface.items_tree if s.in_out == "INPUT"
     }
     for k, val in [
-        ("Persistence", 0.0),
+        # The object gate must stay open for the last detached curve.
+        ("Persistence", max(0.0, float(np.max(f.release + f.duration)) - 1)
+         if fragments is not None and physics.options()["tail"] else 0.0),
         ("Width", width),
         ("Surface", mat),
         ("Atmosphere", False),
@@ -611,7 +625,9 @@ def motion_layer(scene, c, strip):
         paths,
         0.00325 if c["kind"] == "Spider" else 0.00205,
         # A sub-frame core bridges the exact strip boundary where the lift ends.
-        "min(1,max(.002*(frame>=begin),(frame-begin)/max(1,span-1)))",
+        ("max(.002*(frame>=begin),(frame-begin)/max(1,span-1))"
+         if physics.options()["tail"] else
+         "min(1,max(.002*(frame>=begin),(frame-begin)/max(1,span-1)))"),
         fragments,
     )
     obj["openpyro_embers"] = 0 if fragments is None else len(fragments.release)

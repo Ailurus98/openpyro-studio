@@ -14,13 +14,13 @@ from numba import njit
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
-from examples import film, sky_run  # noqa: E402
-from examples import film_smoke as smoke  # noqa: E402
-from examples.film import H, W, segment, splat  # noqa: E402
-from examples.film_fire import Torch  # noqa: E402
-from examples.film_valley import Valley, project  # noqa: E402
-from openpyro import model  # noqa: E402
-from openpyro.paths import FANS  # noqa: E402
+from examples import film, sky_run
+from examples import film_smoke as smoke
+from examples.film import H, W, segment, splat
+from examples.film_fire import Torch
+from examples.film_valley import Valley, project
+from openpyro import model, physics
+from openpyro.paths import FANS
 
 out, stem = sky_run.out, sky_run.stem
 GROUNDED = FANS + ("Fountain", "Comet")
@@ -83,7 +83,7 @@ def sparks(
         power = energy * transmission * distance**1.34
         if shutter > 0:
             power *= min(1, (t - release) / shutter)
-        diameter = min(3.6, width * (0.86 + distance * 0.42))
+        diameter = min(3.6, width * (0.86 + distance * 0.42) * (1 - 0.36 * heat))
         if dust:
             # Silver and gold spall become amber, then red, as they cool.
             mix = 0.34 + warm * 0.63
@@ -97,13 +97,16 @@ def sparks(
             r = ca[0] + (cb[0] - ca[0]) * mix + white
             g = ca[1] + (cb[1] - ca[1]) * mix + white * 0.81
             b = ca[2] + (cb[2] - ca[2]) * mix + white * 0.51
+            if warm > 0.6:
+                g *= 1 - 0.76 * heat**2
+                b *= 1 - 0.93 * heat
             power *= 99
             # Incandescent wake follows only the first few milliseconds.
             # All older deposits move on their own ballistic trajectories.
             wake = min(0.027, tail * (0.29 + 0.15 * width))
             tx, ty, td = pixel(paths[i], max(0, u - wake), prev)
             if td > 0.18:
-                blink = 0.54 + 0.46 * math.sin(i * 63.11 + u * 87)
+                blink = min(1.0, energy / (0.3 + width))
                 # Only the component along the projected motion is resolved
                 # during the shutter. Avoid a kink as the camera overtakes.
                 a, b0 = ox - x, oy - y
@@ -172,6 +175,25 @@ class Shell(film.Burst):
         self.grains = None
         if self.fragments is not None:
             d = self.fragments
+            # Deposit a bounded stratified sample of late fragments, with
+            # their actual flight direction. Events outlive the shell.
+            late = np.flatnonzero(d.release > 0.55)
+            for k in late[:: max(1, (len(late) + 7) // 8)]:
+                dt = max(1e-5, d.duration[k] * self.duration)
+                velocity = (
+                    (d.points[k, 1] - d.points[k, 0]) * (len(d.points[k]) - 1) / dt
+                )
+                self.events.append(
+                    (
+                        self.start + self.duration * d.release[k],
+                        *d.points[k, 0],
+                        0.05 * self.size,
+                        0.22 * d.radius[k],
+                        *np.clip(velocity * 0.11, -1, 1),
+                        0.03,
+                        0.16,
+                    )
+                )
             self.grains = (
                 d.points,
                 np.stack([d.energy, d.heat], axis=2),
@@ -244,14 +266,21 @@ class Shell(film.Burst):
 
 
 class Renderer:
+    @physics.show_scope
     def __init__(self, show):
         self.p = show
         self.last = max(
             [show["minimum_end"]]
             + [c["start"] + c["duration"] - 1 for c in show["cues"]]
         )
+        self.tail = physics.options()["tail"]
+        self.last += round(self.tail * show["fps"])
         self.torches = [
-            Torch(c, show["fps"]) for c in show["cues"] if c["kind"] in model.FLAMES
+            Torch(
+                c, show["fps"], show["wind"], show["turbulence"], show["ember_density"]
+            )
+            for c in show["cues"]
+            if c["kind"] in model.FLAMES
         ]
         self.shells = [
             Shell(c, show) for c in show["cues"] if c["kind"] not in model.FLAMES
@@ -262,6 +291,10 @@ class Renderer:
         self.valley = Valley()
 
     def frame(self, n):
+        with physics.configure(**self.p.get("physics", {})):
+            return self._frame(n)
+
+    def _frame(self, n):
         p = self.p
         t = (n - 1) / p["fps"]
         shutter = p["shutter"] / p["fps"]
@@ -287,6 +320,23 @@ class Renderer:
         light = np.zeros_like(sky)
         for b, age in active:
             b.draw(light, cam, prev, age, shutter, trans)
+        if self.tail:
+            for b in self.shells:
+                age = t - b.start
+                if b.grains and b.duration <= age < b.duration + self.tail:
+                    sparks(
+                        light,
+                        *b.grains,
+                        cam,
+                        prev,
+                        age / b.duration,
+                        shutter / b.duration,
+                        b.ca,
+                        b.cb,
+                        b.warm,
+                        trans,
+                        True,
+                    )
         for a in self.torches:
             a.draw(sky, light, cam, prev, t, shutter, trans, project)
         cv.add(sky, cv.GaussianBlur(light, (5, 5), 0.63), sky)

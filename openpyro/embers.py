@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import particles, simulation
+from . import particles, physics, simulation, transport
 from .paths import FANS, strokes
 from .transport import curl as curl  # noqa: PLC0414 - re-export for existing callers
 from .transport import mass_fraction, relax, wind_field
@@ -57,6 +57,8 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
         rate, persistence = 82, 0.26
     else:
         rate, persistence = 29, 0.115
+    cfg = physics.options(kind)
+    density *= cfg["fragmentation"]
     parents = [p for p in paths if not p.birth]
     rng = np.random.default_rng([c["seed"], 0xB10550])
     count = len(parents)
@@ -64,6 +66,18 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
     priority = rng.random((count, rate))
     chance = rng.uniform(0.26, 1.0, (count, 1))
     i, j = np.nonzero(priority < density * chance)
+    limit = physics.allowance(kind)
+    if rate > cfg["per_parent"]:
+        keep = (
+            np.argsort(np.argsort(priority, axis=1), axis=1)[i, j] < cfg["per_parent"]
+        )
+        i, j = i[keep], j[keep]
+    if not limit:
+        return None
+    # Keep a reserve of candidates for unlit or extinguished parents.
+    if len(i) > 2 * limit + 64:
+        keep = np.argsort(priority[i, j])[: 2 * limit + 64]
+        i, j = i[keep], j[keep]
     if len(i) == 0:
         return None
 
@@ -75,7 +89,9 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
     # Draw the cluster time once per parent, with a small offset per grain.
     age = 0.028 + 0.94 * draw()
     breakup = rng.uniform(0.69, 0.91, count)
-    cinder = (draw() < 0.16 * variation) & (rng.random(count)[i] < 0.58)
+    cinder = (
+        draw() < (0.72 if kind in ("Crackling", "Crackle Cloud") else 0.16) * variation
+    ) & (rng.random(count)[i] < 0.58)
     age[cinder] = breakup[i[cinder]] + 0.065 * (age[cinder] - 0.5)
     release = age * np.array([p.life for p in parents])[i]
     q = release * 64
@@ -90,13 +106,20 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
     radius = 0.28 + 0.60 * draw() ** 1.7
     radius[cinder] *= 0.74
     duration = np.minimum(
-        1 - release, persistence * (0.38 + 0.95 * draw()) * (0.59 + radius)
+        1 - release,
+        cfg["spark_life"] * persistence * (0.38 + 0.95 * draw()) * (0.59 + radius),
     )
     duration[cinder] *= 0.55
+    if kind in ("Willow", "Kamuro", "Nishiki Kamuro", "Brocade Rain"):
+        long = priority[i, j] < 0.028
+        duration[long] = np.minimum(
+            1 + cfg["tail"] / seconds - release[long],
+            duration[long] * (1 + cfg["residual"]),
+        )
     # The same flow field bends nearby fragments together before dispersion.
     pos = origin * c["size"] + np.array([c[x] for x in "xyz"])
     scale = min(0.95, seconds / max(c["size"], 0.5))
-    air = wind_field(pos, release * seconds, wind, turbulence) * scale
+    epoch = (c["start"] - 1) * seconds / (c["duration"] - 1)
     velocity = step * (64 * (0.06 + 0.32 * draw()))[:, None]
     scatter = np.stack([draw() + draw() - 1 for _ in range(3)], axis=1)
     velocity += scatter * (0.065 + 0.37 * draw()[:, None])
@@ -108,6 +131,16 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
     dt = duration[:, None] / (KNOTS - 1)
     for knot in range(1, KNOTS):
         # Light fragments transfer momentum much faster than the hot parent.
+        xyz = pos + (points[:, knot - 1] - origin) * c["size"]
+        air = (
+            wind_field(
+                xyz,
+                epoch + (release + duration * u[knot - 1]) * seconds,
+                wind,
+                turbulence,
+            )
+            * scale
+        )
         v0 = velocity.copy()
         velocity[:, 2] -= dt[:, 0] * 1.35 * c["gravity"]
         velocity = relax(
@@ -132,11 +165,81 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
     keep = peak > 0.001
     if not np.any(keep):
         return None
+    if keep.sum() > limit:
+        live = np.flatnonzero(keep)
+        take = live[np.argsort(priority[i, j][live])[:limit]]
+        keep[:] = False
+        keep[take] = True
+    # Each star has a finite reserve. Spent material reduces subsequent burn.
+    loss = np.zeros_like(lum)
+    # Unlit candidates carry no material away.
+    np.add.at(loss, (i[keep], k[keep] + 1), 0.004 * radius[keep] ** 3)
+    loss = np.minimum(0.24, loss.cumsum(axis=1))
+    for parent, depleted in zip(parents, loss):
+        parent.energy[:] = np.asarray(parent.energy) * (1 - depleted)
+    physics.spend(int(keep.sum()))
     return Fragments(
         *(
             np.ascontiguousarray(x[keep], dtype=np.float32)
             for x in (points, energy, heat, release, duration, radius, tail)
         )
+    )
+
+
+def branches(c, guides, variation, turbulence, wind, seconds, cfg, epoch):
+    """One carrier per group. Equal-mass kicks sum to zero at each break."""
+    kind = c["kind"]
+    n = len(guides)
+    rng = np.random.default_rng([c["seed"], 131])
+    if kind == "Crossette":
+        group = np.arange(n) // 2
+        nominal = 0.39
+    else:
+        idx = particles.BREAKS.index(kind)
+        group = np.arange(n) % (8, 22, 5, 10, 15)[idx]
+        nominal = (0.30, 0.37, 0.22, 0.33, 0.42)[idx]
+    count = group.max() + 1
+
+    def means(a):
+        sums = np.zeros((count, 3))
+        np.add.at(sums, group, a)
+        return sums / np.bincount(group)[:, None]
+
+    target = means(guides[:, -1])
+    target[:, 2] += 0.28
+    # The preset supplies branch bearings, never post-break coordinates.
+    axis = guides[:, -1] - means(guides[:, -1])[group]
+    axis /= np.maximum(1e-6, np.linalg.norm(axis, axis=1, keepdims=True))
+    axis -= means(axis)[group]
+    speed = 1.75 if kind == "Crossette" else (2.5, 1.5, 3.2, 1.35, 1.1)[idx]
+    split = nominal + variation * rng.uniform(-0.056, 0.056, count)
+    delay = np.minimum(0.05, rng.random(count) * cfg["delay"] / seconds)
+    source = rng.uniform(-0.013, 0.013, (count, 3)) * variation
+    launch = (
+        target
+        * 5.1
+        * (1 + cfg["speed_spread"] * variation * rng.uniform(-1, 1, (count, 1)))
+    )
+    return (
+        transport.solve(
+            launch[group],
+            np.full(n, 1.85 * c["drag"]),
+            np.full(n, 2.75 * c["gravity"]),
+            np.ones(n),
+            [c[k] for k in "xyz"],
+            c["size"],
+            seconds,
+            wind,
+            turbulence,
+            onset=delay[group],
+            source=source[group],
+            epoch=epoch,
+            steps=cfg["steps"],
+            split=split[group],
+            impulse=axis * speed * cfg["separation"],
+        ),
+        split[group],
+        delay[group],
     )
 
 
@@ -151,11 +254,88 @@ def guided(c, variation, turbulence, wind, seconds):
     t = np.linspace(0, 1, 65)
     points = np.arange(guides.shape[1])
     center = np.array([c[k] for k in "xyz"])
+    cfg = physics.options(kind)
+    epoch = (c["start"] - 1) * seconds / (c["duration"] - 1)
+    split = kind in particles.BREAKS or kind == "Crossette"
+    if split:
+        tracks, separation, delays = branches(
+            c, guides, variation, turbulence, wind, seconds, cfg, epoch
+        )
+    ballistic = (
+        outline
+        and kind != "Corkscrew"
+        or kind
+        in (
+            "Fountain",
+            "Comet",
+            "Strobe",
+            "Glitter",
+            "Crackling",
+            "Ghost Shell",
+            "Double Ghost",
+            "Fireflies",
+        )
+        or kind in particles.CASCADES
+    )
+    if ballistic:
+        rnd = np.random.default_rng([seed, 987])
+        n = len(guides)
+        jitter = rnd.uniform(-1, 1, (n, 9)) * variation
+        target = guides[:, -1].copy()
+        cascade = kind in particles.CASCADES
+        if cascade:
+            # Recover initial launch bearings before the guide's gravity term.
+            target = guides[:, 2].copy()
+            target /= np.maximum(1e-6, np.linalg.norm(target, axis=1, keepdims=True))
+        angle = np.arctan2(target[:, 2], target[:, 0])
+        sector = np.sin(3 * angle + seed) * variation
+        target *= (1 + cfg["radius_spread"] * jitter[:, 0] + cfg["regional"] * sector)[
+            :, None
+        ]
+        target[:, 1] += cfg["thickness"] * jitter[:, 1]
+        target[:, 0] += 0.019 * target[:, 2] * jitter[:, 2]
+        delays = np.minimum(0.06, cfg["delay"] * (0.5 + 0.5 * jitter[:, 3]) / seconds)
+        if kind == "Fountain":
+            delays = 0.69 * rnd.random(n) ** 1.3
+        impulse = (6.2 if outline else 3.8) * (1 + cfg["speed_spread"] * jitter[:, 4])
+        resistance = (
+            (2.55 if outline else 1.75)
+            * c["drag"]
+            / (1 + cfg["mass_spread"] * jitter[:, 5] * (0.24 if outline else 1))
+        )
+        if kind == "Saturn":
+            resistance[1::2] *= 1.18
+        if cascade:
+            impulse *= 1.26
+            resistance *= 0.85
+        g = (1.8 if outline else 7.5 if cascade else 5.7 if jets else 3.2) * c[
+            "gravity"
+        ]
+        tracks = transport.solve(
+            target * impulse[:, None],
+            resistance,
+            np.full(n, g),
+            np.ones(n),
+            center,
+            c["size"],
+            seconds,
+            wind,
+            turbulence,
+            onset=delays,
+            source=0.013 * jitter[:, 6:],
+            epoch=epoch,
+            steps=cfg["steps"],
+            carry=not jets,
+        )
     for i, guide in enumerate(guides):
         rng = simulation.stream(seed, 33000 + i)
         phase = rng.uniform(0, np.pi * 2)
         width = 1 + variation * rng.uniform(-0.39, 0.42)
-        life = min(1, (0.83 + variation * rng.uniform(-0.24, 0.17)) * c["ember_life"])
+        life = min(
+            1,
+            (0.83 + variation * cfg["life_spread"] * rng.uniform(-1.09, 0.77))
+            * c["ember_life"],
+        )
         # Keep a short recognition window before gravity breaks the outline.
         # Saturn's inner shell loses speed sooner than the inclined outer ring.
         rate = 1.6 if jets else 2.15
@@ -163,40 +343,71 @@ def guided(c, variation, turbulence, wind, seconds):
             rate = 3.6 if kind == "Saturn" and i % 2 else 2.65
             life *= min(1, 2.15 / min(seconds, 3.0))
         rate *= 1 + variation * rng.uniform(-0.10, 0.12)
-        q = 1 - (1 - t) ** rate
-        xyz = np.column_stack([np.interp(q * points[-1], points, v) for v in guide.T])
-        if outline:
-            xyz *= 1 + variation * rng.uniform(-0.036, 0.036)
-            xyz[:, 1] += q * variation * rng.uniform(-0.056, 0.056)
-        # Air, gravity and residual momentum take over progressively. Sample
-        # the common curl field in world coordinates, including on a seek.
-        drift = np.maximum(0, t * min(seconds, 3.0) - (0.53 if outline else 0.18))
-        drift = np.minimum(1.9, drift)
-        field = wind_field(xyz * c["size"] + center, seconds * t, wind, turbulence)
-        field += variation * np.array([rng.uniform(-0.33, 0.33) for _ in range(3)])
-        xyz += field * (drift**1.45 / max(2, c["size"] * width))[:, None]
-        if outline:
-            xyz[:, 2] -= 0.22 * c["gravity"] * drift**2 / width
-        if kind in particles.SWARMS:
-            xyz[:, 0] += variation * t * 0.12 * np.sin(phase + q * 19 + 6 * t**2)
-        age = t / life
+        if ballistic or split:
+            # Preserve the seed stream used by older cached guides, without
+            # interpolating a second path that would be discarded.
+            for _ in range(5 if outline else 3):
+                rng.random()
+        else:
+            q = 1 - (1 - t) ** rate
+            xyz = np.column_stack(
+                [np.interp(q * points[-1], points, v) for v in guide.T]
+            )
+            if outline:
+                xyz *= 1 + variation * rng.uniform(-0.036, 0.036)
+                xyz[:, 1] += q * variation * rng.uniform(-0.056, 0.056)
+            # Air, gravity and residual momentum take over progressively. Sample
+            # the common curl field in world coordinates, including on a seek.
+            drift = np.maximum(0, t * min(seconds, 3.0) - (0.53 if outline else 0.18))
+            drift = np.minimum(1.9, drift)
+            field = wind_field(
+                xyz * c["size"] + center, epoch + seconds * t, wind, turbulence
+            )
+            field += variation * np.array([rng.uniform(-0.33, 0.33) for _ in range(3)])
+            xyz += field * (drift**1.45 / max(2, c["size"] * width))[:, None]
+            if outline:
+                xyz[:, 2] -= 0.22 * c["gravity"] * drift**2 / width
+            if kind in particles.SWARMS:
+                xyz[:, 0] += variation * t * 0.12 * np.sin(phase + q * 19 + 6 * t**2)
+        if ballistic or split:
+            xyz = tracks[i]
+            if outline and rng.random() < cfg["missing"] * variation * (
+                1 + 0.65 * sector[i]
+            ):
+                life *= 0.16
+            if kind == "Fountain":
+                life = min(1.0, delays[i] + 0.52 * life)
+        start = delays[i] if ballistic or split else 0
+        age = np.maximum(0, t - start) / max(0.001, life - start)
         gain = width**1.7 * (1 + variation * rng.uniform(-0.41, 0.48))
         if fan:
             gain *= 3.5 if i % 13 == 0 else 0.17
         light = gain * np.clip((1 - age) * 4, 0, 1) ** 1.55
-        light *= 1 + variation * (
-            0.36 * np.sin(phase + 48 * t) + 0.21 * np.sin(98 * t - phase)
+        noise = np.interp(
+            t, np.linspace(0, 1, 19), [rng.uniform(-1, 1) for _ in range(19)]
         )
-        if kind in particles.PRESETS:
+        light *= 1 + variation * cfg["burn_spread"] * noise
+        if split:
+            # Preserve a single visible carrier until the branches separate.
+            lead = (
+                i % 2 == 0
+                if kind == "Crossette"
+                else i < (8, 22, 5, 10, 15)[particles.BREAKS.index(kind)]
+            )
+            if not lead:
+                light *= np.clip((t - separation[i]) * 64, 0, 1)
+        elif kind in particles.PRESETS:
             light *= np.array([particles.emission(kind, i, v, seed)[0] for v in t])
         if kind in ("Strobe", "Glitter", "Crackling"):
-            light *= 0.018 + 3.1 * np.maximum(0, np.sin(phase + 73 * t)) ** 4
+            light *= 0.018 + 3.1 * np.maximum(0, noise + 0.15) ** 2
         light *= np.clip(t * 55, 0, 1) * np.exp(-0.62 * age)
+        if ballistic or split:
+            light *= np.clip((t - start) * seconds / cfg["ignition"], 0, 1)
         tail = (0.065 if jets else 0.023) * (1 + variation * rng.uniform(-0.4, 0.36))
         yield simulation.Stroke(xyz, light, np.clip(age**1.6, 0, 1), width, tail, life)
 
 
-def trails(c, variation, turbulence, density, wind=0.0, fps=48):
+def _trails(c, variation, turbulence, density, wind=0.0, fps=48):
     """Preserve each guide while shifting light from solid lines to sparks."""
     seconds = (c["duration"] - 1) / fps
     if c["kind"] not in PROFILES:
@@ -215,9 +426,13 @@ def trails(c, variation, turbulence, density, wind=0.0, fps=48):
             size=c["size"],
             seconds=seconds,
             wind=wind,
+            epoch=(c["start"] - 1) / fps,
+            physical=True,
         )
     )
-    if not density:
+    # In layout mode there is no secondary population to carry the wake.
+    # Keep the full authored primary history instead of shortening it twice.
+    if not density or not physics.options(c["kind"])["fragmentation"]:
         return paths, None
     _, _, line = PROFILES[c["kind"]]
     # Changing a positive budget must never change the paths that survive.
@@ -232,13 +447,18 @@ def trails(c, variation, turbulence, density, wind=0.0, fps=48):
         life = p.life * stop
         # Variable ignition and rapid early falloff. Small guide fragments
         # can go dark before their downstream spark clusters.
-        onset = variation * rng.random() ** 3 * 0.049
+        # The integrator and combustion already share one activation time.
         a = t / life
         fade = np.clip((1 - a) / 0.16, 0, 1)
-        flicker = np.array([rng.random() for _ in t])
-        modulation = 1 + variation * (flicker - 0.5) * 1.22
-        light = np.array(p.energy) * modulation * fade**1.3
-        light *= np.clip((t - onset) * 70 + 0.08, 0.0, 1.0)
+        flicker = np.interp(t, np.linspace(0, 1, 23), [rng.random() for _ in range(23)])
+        modulation = (
+            1
+            + variation
+            * (flicker - 0.5)
+            * 3.4
+            * physics.options(c["kind"])["burn_spread"]
+        )
+        light = np.array(p.energy) * np.maximum(0.0, modulation) * fade**1.3
         # Limit the combined light of overlapping spokes around ignition.
         light *= 0.68 + 0.86 * np.exp(-a * 4)
         light *= 1 - 0.88 * np.exp(-t * 19)
@@ -246,3 +466,41 @@ def trails(c, variation, turbulence, density, wind=0.0, fps=48):
         tail = p.tail * (line * (0.63 + 1.46 * rng.random()))
         result.append(simulation.Stroke(swept[index], light, heat, p.width, tail, life))
     return result, generate(c, result, density, turbulence, wind, seconds, variation)
+
+
+def spectrum(color):
+    # depletion exponent, transition onset, transition width
+    import colorsys
+
+    h, s, v = colorsys.rgb_to_hsv(*(int(color[j : j + 2], 16) / 255 for j in (1, 3, 5)))
+    if s < 0.16:
+        return (0.74, 0.28, 0.62) if v > 0.94 else (0.87, 0.36, 0.56)
+    h *= 360
+    if h < 16 or h >= 339:
+        return (1.14, 0.44, 0.4)
+    if h < 34:
+        return (1.18, 0.19, 0.65)
+    if h < 68:
+        return (1.32, 0.12, 0.8)
+    if h < 174:
+        return (0.89, 0.49, 0.32)
+    if h < 255:
+        return (0.81, 0.53, 0.29)
+    return (0.95, 0.42, 0.41)
+
+
+def trails(c, variation, turbulence, density, wind=0.0, fps=48):
+    paths, dust = _trails(c, variation, turbulence, density, wind, fps)
+    exponent, onset, span = spectrum(c["color"])
+    time = np.linspace(0, 1, 65)
+    rng = np.random.default_rng([c["seed"], 733])
+    shifts = rng.uniform(-0.085, 0.085, len(paths)) * variation
+    result = []
+    for p, shift in zip(paths, shifts):
+        age = np.minimum(1, time / p.life)
+        mix = np.clip((age - onset - shift) / span, 0, 1)
+        heat = mix * mix * (3 - 2 * mix)
+        reserve = 1 - age**exponent
+        energy = np.asarray(p.energy) * (0.52 + 0.48 * reserve**0.45)
+        result.append(p._replace(heat=heat, energy=energy))
+    return result, dust

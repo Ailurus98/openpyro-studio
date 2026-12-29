@@ -5,7 +5,7 @@ import itertools
 import bpy
 from mathutils import Vector
 
-from . import embers, smoke, compat
+from . import compat, physics, smoke, transport
 
 
 def wake(scene, parent, strip, material, drive, path, length, speed):
@@ -44,6 +44,7 @@ def attach(
     advance=0,
     seed=0,
     ground=False,
+    strength=1.0,
 ):
     mesh = next(
         (
@@ -85,16 +86,27 @@ def attach(
 
     # Native volumes use a bounded local sample of the same field as the
     # particles. Keep drivers short, self-contained and bake-free.
+    cfg = physics.options()
     push = [""] * 3
-    if not ground and "openpyro_embers" in parent:
-        scale = parent.scale.x
+    if "openpyro_embers" in parent:
+        # Freeze local eddy coefficients at birth, preserving seekable, short
+        # Blender expressions. Convert each axis separately for nozzle domains.
         pos = parent.location.copy()
         if center is not None:
-            pos += center * scale
-        v = embers.curl(
-            tuple(pos), (birth * (getattr(strip, compat.DURATION) - 1) - advance) / fps
+            pos += center * parent.scale
+        epoch = (
+            getattr(strip, compat.START)
+            - 1
+            + birth * (getattr(strip, compat.DURATION) - 1)
+            - advance
+        ) / fps
+        air = transport.wind_field(
+            tuple(pos), epoch, scene["openpyro_wind"], scene["openpyro_turbulence"]
         )
-        push = [f"+({0.35 * x / scale:.5f})*gust*(1-exp(-{age}))" for x in v]
+        for i, speed in enumerate(air):
+            push[i] = f"+({speed / parent.scale[i]:.5f})*{age}"
+    else:
+        push[0] = f"+flow*.25*{age}"
 
     def bind(driver, key, name):
         var = driver.variables.new()
@@ -106,6 +118,8 @@ def attach(
     def animate(prop, index, expr, setting=None):
         if prop == "location":
             expr += push[index]
+        if prop == "scale" and cfg["diffusion"] != 1:
+            expr = f"({expr})*{cfg['diffusion'] ** 0.5:.5f}"
         driver = puff.driver_add(prop, index).driver
         if setting:
             var = driver.variables.new()
@@ -127,9 +141,7 @@ def attach(
         puff.name = "Spreading lift exhaust"
         scale = parent.scale.x
         puff.location = center
-        animate(
-            "location", 0, f"{center.x}+(setting*.14+flow*.25)*{age}", "smoke_drift"
-        )
+        animate("location", 0, f"{center.x}+(setting*.14)*{age}", "smoke_drift")
         animate("location", 2, f"{center.z}+(.12*{age}-.1*(1-exp(-22*{age})))/{scale}")
         for i in (0, 1):
             animate("scale", i, f"(.09+.81*(1-exp(-7*{age}))+.16*{age})/{scale}")
@@ -142,7 +154,7 @@ def attach(
         animate(
             "location",
             0,
-            f"(setting*.14+flow*.25)*{age}+.036*gust*sin({phase}+{age})*{age}",
+            f"(setting*.14)*{age}+.036*gust*sin({phase}+{age})*{age}",
             "smoke_drift",
         )
         animate("location", 1, f".037*gust*{age}*cos({phase}+1.2*{age})")
@@ -161,7 +173,7 @@ def attach(
         driver = animate(
             "location",
             0,
-            f"{center.x}+wind*{wind_factor}+(setting*.14+flow*.25)*{age}",
+            f"{center.x}+wind*{wind_factor}+(setting*.14)*{age}+{round(axis.x * 0.24, 5)}*(1-exp(-3*{age}))",
             "smoke_drift",
         )
         wind = driver.variables.new()
@@ -171,13 +183,17 @@ def attach(
         wind.targets[0].data_path = '["openpyro_wind"]'
 
         animate(
-            "location", 2, f"{center.z}+(.055+.024*gust*cos({phase}+1.7*{age}))*{age}"
+            "location",
+            2,
+            f"{center.z}+.084*(1-exp(-1.8*{age}))+(.027+.024*gust*cos({phase}+1.7*{age}))*{age}",
         )
         for i in (0, 1):
             animate("scale", i, f".021+(.048+.009*sin({phase}+{i * 2}+{age}))*{age}")
         animate("scale", 2, f"{axis.length * 0.91}+.044*{age}")
         alpha = f"{formation.driver(age)}*max(0,1-{age}/(.8+linger))**2"
-    animate("color", 3, f"setting*{alpha}", "smoke_density")
+    if cfg["dissipation"] != 1:
+        alpha = alpha.replace("linger", f"(linger/{cfg['dissipation']:.5f})")
+    animate("color", 3, f"{strength:.5f}*setting*{alpha}", "smoke_density")
     drv = puff.driver_add("hide_render").driver
     var = drv.variables.new()
     var.name = "enabled"
@@ -188,6 +204,8 @@ def attach(
     expired = f"frame>=begin+(span-1)+{fps}*linger"
     if center is not None:
         expired += f" or {elapsed}>={fps}*(.8+linger)"
+    if cfg["dissipation"] != 1:
+        expired = expired.replace("linger", f"(linger/{cfg['dissipation']:.5f})")
     drive(
         drv,
         scene,

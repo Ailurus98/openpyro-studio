@@ -1,10 +1,11 @@
 """World-space density, light transport and front-to-back integration for the film pass."""
 
 from math import ceil, cos, exp, sqrt
-import numpy as np
-from numba import njit, prange, set_num_threads, get_num_threads
 
-from openpyro import smoke
+import numpy as np
+from numba import get_num_threads, njit, prange, set_num_threads
+
+from openpyro import physics, smoke
 from openpyro.simulation import stream
 from openpyro.transport import wind_field
 
@@ -98,7 +99,7 @@ def deposits(c, paths, up, lead, fps):
             *smoke.burst(c["seed"], i),
         )
     for pts, life in paths[:: max(1, len(paths) // 11)]:
-        for knot in (8, 20, 34):
+        for knot in (8, 20, int(45 * life)) if life > 0.65 else (8, 20, 34):
             j = knot + rng.randint(-3, 3)
             if j / 64 >= life:
                 break
@@ -168,7 +169,11 @@ def density(
                     continue
                 w = sqrt(d)
                 for i in range(max(0, int(x - w)), min(NX, ceil(x + w))):
-                    rho[j, k, i] += mass * ((d - (i - x) ** 2) / (radius * radius)) ** 2
+                    s = (d - (i - x) ** 2) / (radius * radius)
+                    hollow = 0.72 * age * exp(1 - age) * turb
+                    rho[j, k, i] += (
+                        mass * s * s * (1 + min(0.85, hollow) * (1.25 - 1.9 * s))
+                    )
     for j in prange(NY):
         for k in range(NZ):
             for i in range(NX):
@@ -316,7 +321,9 @@ def illuminate(rho, sources, eye, front=FRONT):
 
 def roll(events, t, p):
     """Two midpoint steps from each release, reconstructed on arbitrary seeks."""
-    age = np.clip(t - events[:, 0], 0, p["afterglow"])
+    age = np.clip(
+        t - events[:, 0], 0, p["afterglow"] / physics.options()["dissipation"]
+    )
     dt = age * 0.5
     initial = events[:, 1:4]
     speed = np.zeros_like(initial)
@@ -327,7 +334,7 @@ def roll(events, t, p):
     )
 
     def eddy(point, age):
-        v = wind_field(point, age, p["wind"], p["turbulence"])
+        v = wind_field(point, events[:, 0] + age, p["wind"], p["turbulence"])
         v[:, 0] -= p["wind"] * (0.74 + 0.035 * initial[:, 2])
         v[:, 1] -= 0.13
         return v
@@ -347,6 +354,7 @@ def roll(events, t, p):
         mid = a + 0.5 * dt
         x = position(mid) + delta + v * (0.5 * dt[:, None])
         delta += eddy(x, mid) * dt[:, None]
+    delta[:, 2] += 0.22 * (1 - np.exp(-1.75 * age)) - 0.045 * age
     return delta
 
 
@@ -356,15 +364,19 @@ def medium(events, t, lights, cam, p, *, flying=False):
     # Translate by whole lighting cells so stationary clouds keep their shape.
     front = np.floor((cam[0][1] - 0.5) * S / 2) * 2 / S if flying else FRONT
     if flying:
-        live = (events[:, 0] <= t) & (events[:, 0] >= t - p["afterglow"])
+        live = (events[:, 0] <= t) & (
+            events[:, 0] >= t - p["afterglow"] / physics.options()["dissipation"]
+        )
         events = events[live & (events[:, 2] > front - 9)]
+    events = events.copy()
+    events[:, 4] *= physics.options()["diffusion"] ** 0.5
     grid = density(
         events,
         t,
         p["wind"],
         p["smoke_drift"],
         p["turbulence"],
-        p["afterglow"],
+        p["afterglow"] / physics.options()["dissipation"],
         p["smoke_density"] * (0.69 + 0.27 * p["humidity"]),
         NOISE,
         roll(events, t, p),

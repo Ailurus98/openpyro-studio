@@ -1,13 +1,16 @@
 """Local ray-marched emission, absorption and refraction for stage jets."""
 
-from math import exp, floor, sin, sqrt
+from math import exp, floor, sqrt
 
 import numpy as np
 from numba import njit, prange
 
 from examples.film import H, W, segment
 from examples.film_smoke import NOISE, noise, sample
-from openpyro.combustion import jet
+from openpyro import combustion, physics
+from openpyro.combustion import jet, parcel
+
+gas = njit(cache=True)(parcel)
 
 
 @njit(cache=True)
@@ -29,41 +32,100 @@ def eddies(tex, x, y, z):
 
 
 @njit(cache=True)
-def field(tex, x, y, h, t, seed, front, base, column):
+def field(tex, x, y, h, t, seed, front, base, column, settings):
     # Material rises through an accelerating core. Domain warp the coarser
     # octaves before sampling detail so the flame edge folds in on itself.
-    z = 5.4 * h - t * 7.8 + seed
+    buoyancy, cooling, breakup, scale, gust = settings
+    speed = 2.3 * exp(-1.9 * h) + buoyancy * 0.83 * (1 - exp(-2.6 * h))
+    z = (h * (4.1 + 1.68 * h) - t * (6.4 + 0.81 * speed)) * scale + seed
     a = eddies(tex, x * 1.12 + seed, y * 1.17, z)
     b = eddies(tex, y * 1.34 - seed, z + 0.35 * a, x * 1.06)
-    bend = 0.027 + 0.34 * h
-    x += bend * (a + 0.5 * sin(2.4 * z + seed))
-    y += bend * (b + 0.45 * sin(1.7 * z))
+    bend = (0.025 + 0.23 * h) * gust
+    # Evolve two transverse shears independently instead of winding the
+    # entire plume along a periodic helix.
+    x += bend * (a + 0.53 * eddies(tex, y * 2.8 + t, z * 1.7, seed))
+    y += bend * (b + 0.49 * eddies(tex, z * 1.41, x * 2.9 - t, seed + 19))
     r = sqrt(x * x + y * y)
     spread = (1 - exp(-h * 8)) * (1 - 0.72 * h)
-    radius = (0.135 + 0.79 * spread) * (0.77 if column else 1)
+    radius = max(0.045, (0.135 + 0.79 * spread) * (0.77 if column else 1))
     radius *= 1 + 0.20 * exp(-(((h - front + 0.12) / 0.18) ** 2))
     if r > radius + 0.68:
         return 0.0, 0.0
     v = z + 0.32 * a + 0.19 * b
-    roll = eddies(tex, x * 3.75 + 0.6 * b, y * 3.12 + seed, 2.3 * v)
-    tear = eddies(tex, x * 8.2 + a, y * 7.7 + 0.55 * roll, v * 4.9 + 0.62 * roll)
-    fine = eddies(tex, x * 17 + roll, y * 17 + b, v * 10 + tear)
+    roll = eddies(tex, x * 3.75 + 0.6 * b, y * 3.12 + seed, 2.3 * v + 2.7 * t)
+    tear = eddies(
+        tex, x * 8.2 + a - 3.1 * t, y * 7.7 + 0.55 * roll, v * 4.9 + 0.62 * roll
+    )
+    fine = eddies(tex, x * 17 + roll, y * 17 + b, v * 10 + tear + 8.1 * t)
     eddy = 0.45 * a + 0.30 * roll + 0.18 * tear + 0.07 * fine
     # The same eddies deform the rising front and break up the dying base.
     cap = (front - h) * 5.3 + eddy * 1.35 + 0.32 * b
     root = (h - base) * 6.4 + eddy if base > 0 else 1.0
     body = (radius - r) / (0.13 + 0.30 * h) + eddy * 1.04 + 0.28 * tear + 0.13 * fine
-    fill = min(1.0, cap, root, body, 4 * (radius + 0.68 - r))
+    _velocity, age, _progress, _remaining, burn, heat, _soot = gas(
+        h, t, r / radius, roll, tear, fine, eddy, buoyancy, cooling, breakup
+    )
+    # Advect successive inlet pulses at local characteristic speed.
+    inlet = eddies(tex, seed + 2 * x, 2 * y, (t - age) * 16)
+    body += breakup * (0.38 * tear + 0.21 * fine + 0.32 * inlet - 0.35 * h)
+    # Inlet packets detach along different streamlines after cutoff.
+    root += 0.45 * inlet + breakup * (0.31 * roll + 0.19 * fine)
+    body -= breakup * max(0.0, 0.36 - abs(inlet + 0.44 * roll)) * (0.6 + h)
+    # Entrained air cuts through the core. A pocket is carried up with
+    # its inlet packet and splits as the shear grows.
+    pocket = 0.58 + 0.65 * inlet + 0.54 * tear - 0.49 * roll + 0.28 * fine
+    fill = min(
+        1.0,
+        cap,
+        root,
+        body,
+        4 * (radius + 0.68 - r),
+        1 + breakup * (pocket - 0.74 + 0.4 * exp(-6 * h)),
+    )
     if fill <= 0:
         return 0.0, 0.0
-    heat = 0.45 + 0.43 * fill - 0.50 * h + 0.24 * roll + 0.19 * tear + 0.23 * eddy
-    heat += 0.18 * exp(-r * 5.0)
-    return fill, max(0.0, min(1.0, heat))
+    return fill * burn * min(
+        1.0, max(0.0, 0.66 + 0.42 * tear + 0.29 * inlet - 0.16 * r / radius)
+    ), heat
+
+
+@njit(cache=True, parallel=True)
+def grid(tex, t, seed, front, base, column, settings, n):
+    # Sample once per voxel instead of evaluating the field per pixel per step.
+    data = np.zeros((2, n + 1, 2 * n + 1, n + 1), np.float32)
+    for j in prange(1, n):
+        y = 3.3 * (j / n - 0.5)
+        for k in range(1, 2 * n):
+            h = 1.43 * k / (2 * n)
+            if h > front + 0.28 or h < base - 0.25:
+                continue
+            for i in range(1, n):
+                x = 3.3 * (i / n - 0.5)
+                if x * x + y * y > (1.36 + 0.24 * h) ** 2:
+                    continue
+                rho, heat = field(tex, x, y, h, t, seed, front, base, column, settings)
+                data[0, j, k, i] = rho
+                data[1, j, k, i] = heat * rho
+    return data
 
 
 @njit(cache=True, parallel=True)
 def volume(
-    buf, emission, eye, axes, f, center, size, width, t, seed, state, column, tex, trans
+    buf,
+    emission,
+    eye,
+    axes,
+    f,
+    center,
+    size,
+    width,
+    t,
+    seed,
+    state,
+    column,
+    tex,
+    trans,
+    data,
 ):
     front, base, fuel, flash = state
     # Clip rays to a finite volume in local units. Leave a thin region of
@@ -114,8 +176,14 @@ def volume(
                 h = (ez + d * dz) / size
                 if h < front + 0.28 and h > base - 0.25:
                     x, y = (ex + d * dx) / width, (ey + d * dy) / width
-                    fill, heat = field(tex, x, y, h, t, seed, front, base, column)
+                    n = data.shape[1] - 1
+                    a, b, c = n * (0.5 + x / 3.3), n * (0.5 + y / 3.3), 2 * n * h / 1.43
+                    if not (0 <= a < n and 0 <= b < n and 0 <= c < 2 * n):
+                        d += step
+                        continue
+                    fill = sample(data[0], a, b, c)
                     if fill > 0:
+                        heat = sample(data[1], a, b, c) / fill
                         opacity = 1 - exp(-0.175 * fill * fuel)
                         # Scene-linear radiance. Hot islands drive yellow and
                         # white shoulders, cooler sheets stay thin and red.
@@ -137,30 +205,33 @@ def volume(
 
 
 class Torch:
-    def __init__(self, c, fps):
+    def __init__(self, c, fps, wind=0.0, turbulence=0.65, density=1):
+        cfg = physics.options(c["kind"])
+        self.settings = tuple(
+            float(cfg[k])
+            for k in ("buoyancy", "cooling", "breakup", "scale", "jet_turbulence")
+        )
+        self.n = cfg["resolution"]
         self.cue = c
         self.start = (c["start"] - 1) / fps
         self.span = c["duration"] / fps
         self.center = np.array([c[k] for k in "xyz"])
-        rng = np.random.default_rng(c["seed"])
-        self.grains = rng.uniform(0, 1, (245, 7))
-        self.events = []
-        for i in range(22):
-            a = i / 22
-            x, y = rng.normal(0, 0.21, 2)
-            self.events.append(
-                (
-                    self.start + a * self.span,
-                    *(self.center + (x, y, 0.18 + a * c["size"] * 0.61)),
-                    0.28 + 0.18 * a,
-                    0.69,
-                    x,
-                    y,
-                    0.59 + a * 0.31,
-                    0.018,
-                    0.32,
-                )
+        count = round(245 * density * cfg["fragmentation"])
+        self.grains = combustion.jet_cache(c, fps, wind, turbulence, count)
+        self.events = [
+            (
+                self.start + a * self.span,
+                *(self.center + (x * c["width"], y * c["width"], h * c["size"])),
+                0.28 + 0.18 * a,
+                soot,
+                x,
+                y,
+                0.46 * v,
+                0.018,
+                0.32,
             )
+            for a, x, y, h, v, soot in combustion.exhaust(c, fps, 22)
+        ]
 
     def state(self, t):
         return jet(self.cue["kind"], self.cue["seed"], (t - self.start) / self.span)
@@ -187,6 +258,21 @@ class Torch:
         u = (t - self.start) / self.span
         if not 0 <= u < 1.29:
             return
+        front, base, fuel, _ = self.state(t)
+        data = (
+            grid(
+                NOISE,
+                u,
+                c["seed"] * 0.731,
+                front,
+                base,
+                c["kind"] == "Flame Column",
+                self.settings,
+                self.n,
+            )
+            if fuel > 0
+            else np.zeros((2, 2, 2, 2), "f")
+        )
         volume(
             buf,
             emission,
@@ -200,36 +286,26 @@ class Torch:
             c["kind"] == "Flame Column",
             NOISE,
             trans,
+            data,
         )
         # Hot grains separate near the rolling shoulders and cool in flight.
-        release, life, angle, speed, height, strength, spread = self.grains.T
-        age = u - (0.09 + release * 0.72)
-        burn = age / (0.10 + 0.40 * life)
-        active = (burn > 0) & (burn < 1)
+        tracks, release, life, strength = self.grains
+        age = u - release
+        burn = age / life
+        active = (burn > 0) & (burn < 1) & (u < 1)
+        if not active.any():
+            return
 
         def position(dt):
-            radius = (0.10 + 0.38 * height + dt * (0.7 + 2.1 * spread)) * c["width"]
-            return (
-                self.center
-                + np.column_stack(
-                    (
-                        radius * np.cos(angle * 6.283) + dt * 0.42,
-                        radius * np.sin(angle * 6.283),
-                        c["size"]
-                        * (
-                            0.06
-                            + height * 0.53 * np.minimum(1, release * 6)
-                            + (1.8 * speed + 0.43) * dt
-                            - dt**2
-                        ),
-                    )
-                )[active]
+            at = max(0, u - dt) * 64
+            i = min(63, int(at))
+            local = tracks[active, i] + (at - i) * (
+                tracks[active, i + 1] - tracks[active, i]
             )
+            return self.center + local * [c["width"], c["width"], c["size"]]
 
-        xy, depth = project(position(age), cam)
-        old, old_depth = project(
-            position(np.maximum(0, age - shutter / self.span)), prev
-        )
+        xy, depth = project(position(0), cam)
+        old, old_depth = project(position(shutter / self.span), prev)
         for i, gain in enumerate((strength**2 * (1 - burn) ** 2)[active]):
             if min(depth[i], old_depth[i]) > 0.15:
                 segment(

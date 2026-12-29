@@ -2,7 +2,10 @@
 
 from math import sqrt
 from random import Random
+
 import numpy as np
+
+from . import physics
 
 
 def modes():
@@ -39,7 +42,15 @@ def curl(pos, time):
 
 def wind_field(position, seconds, wind, turbulence):
     air = curl(position, seconds) * (0.33 * turbulence)
-    air[..., 0] += wind * (0.74 + 0.035 * position[..., 2])
+    cfg = physics.options()
+    x, y, z = np.moveaxis(position, -1, 0)
+    theta = np.deg2rad(cfg["direction"])
+    gust = cfg["gust"] * np.sin(
+        0.19 * x + 0.13 * y - 0.79 * seconds + np.sin(0.21 * seconds)
+    )
+    speed = wind * (0.74 + cfg["shear"] * np.maximum(0, z)) * (1 + gust)
+    air[..., 0] += speed * np.cos(theta)
+    air[..., 1] += speed * np.sin(theta)
     air[..., 1] += 0.13
     return air
 
@@ -56,41 +67,101 @@ def relax(velocity, air, coefficient, dt):
     return air + relative / (1 + dt * coefficient * speed)
 
 
-def solve(velocity, resistance, gravity, life, center, size, seconds, wind, turbulence):
+def solve(
+    velocity,
+    resistance,
+    gravity,
+    life,
+    center,
+    size,
+    seconds,
+    wind,
+    turbulence,
+    *,
+    onset=None,
+    source=None,
+    epoch=0.0,
+    steps=128,
+    split=None,
+    impulse=None,
+    carry=True,
+):
     """Split gravity around drag. Exchange momentum through a local 3D grid.
 
     Keep 65 evenly timed samples so retiming a strip needs no sequential cache.
     Feedback is local to this burst. Other bursts share the ambient field.
     """
-    v = np.asarray(velocity, dtype=float)
+    v = np.array(velocity, dtype=float, copy=True)
     pos = np.zeros_like(v)
     points = np.zeros((len(v), 65, 3))
-    coefficient = np.asarray(resistance)[:, None]
+    coefficient = np.array(resistance, dtype=float, copy=True)[:, None]
     g = np.asarray(gravity)
     end = np.asarray(life)[:, None]
-    dt = 1 / 128
+    if steps < 64 or steps % 64:
+        raise ValueError("steps must be a multiple of 64")
+    stride = steps // 64
+    dt = 1 / steps
+    if source is not None:
+        pos[:] = source
+        points[:, 0] = pos
+    delay = np.zeros(len(v)) if onset is None else onset
+    carrier = np.array([0.11 * wind, 0.028, 0.16]) * seconds / max(0.5, size)
+    if not carry:
+        carrier[:] = 0
+    if onset is not None:
+        v += carrier
+    # Normalized g = 9.81 * seconds**2 / metres_per_radius. The authored
+    # gravity array already includes this cue-specific conversion.
+    if split is not None:
+        split = np.asarray(split)
+        impulse = np.asarray(impulse)
     wakes = np.zeros((13**3, 3))
     # Bound the normalized coupling on tiny or very long artistic cues.
     scale = min(0.95, seconds / max(size, 0.5))
-    for i in range(128):
+    for i in range(steps):
         t = (i + 0.5) * dt
-        if i % 4 == 0:
-            air = wind_field(pos * size + center, seconds * t, wind, turbulence) * scale
+        if i % (2 * stride) == 0:
+            air = (
+                wind_field(pos * size + center, epoch + seconds * t, wind, turbulence)
+                * scale
+            )
         indices = np.clip(np.floor(4 * pos + 6.5).astype(int), 0, 12)
         cells = indices @ np.array([169, 13, 1])
         local = air + wakes[cells]
         # Rising hot gas carries the slowest stars upward near the core.
         local[:, 2] += 0.15 * np.exp(-4 * (pos * pos).sum(1) - 2 * t)
-        mass = mass_fraction(t / end)
+        active = np.clip((i + 1) * dt - delay, 0, dt)
+        mass = mass_fraction(np.maximum(0, t - delay[:, None]) / end)
+        if split is not None:
+            # Split the integration interval at the exact branching event.
+            # Before the event siblings share the same state, including drag.
+            hit = (i * dt <= split) & (split < (i + 1) * dt)
+            if hit.any():
+                pre = split[hit] - i * dt
+                prior = v[hit].copy()
+                half = 0.5 * g[hit] * pre
+                v[hit, 2] -= half
+                v[hit] = relax(
+                    v[hit],
+                    local[hit],
+                    coefficient[hit] / mass[hit] ** 0.72,
+                    pre[:, None],
+                )
+                v[hit, 2] -= half
+                pos[hit] += (prior + v[hit]) * (0.5 * pre[:, None])
+                v[hit] += impulse[hit]
+                active[hit] -= pre
+                coefficient[hit] *= 1.55
         before = v.copy()
-        v[:, 2] -= g * (dt * 0.5)
-        moved = relax(v, local, coefficient / mass, dt)
-        wakes *= 0.93
+        v[:, 2] -= g * (active * 0.5)
+        moved = relax(v, local, coefficient / mass**0.72, active[:, None])
+        wakes *= 0.93 ** (128 * dt)
         np.add.at(wakes, cells, (v - moved) * mass * (t < end) * 0.065)
         np.clip(wakes, -0.29, 0.29, out=wakes)
-        moved[:, 2] -= g * (dt * 0.5)
-        pos += (before + moved) * (dt * 0.5)
+        moved[:, 2] -= g * (active * 0.5)
+        pos += (before + moved) * (0.5 * active[:, None])
+        pos += np.clip(delay - i * dt, 0, dt)[:, None] * carrier
         v = moved
-        if i % 2:
-            points[:, i // 2 + 1] = pos
+        if (i + 1) % stride == 0:
+            points[:, (i + 1) // stride] = pos
     return points

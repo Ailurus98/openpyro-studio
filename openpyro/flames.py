@@ -7,7 +7,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-from . import atmosphere, combustion, simulation
+from . import atmosphere, combustion, physics, simulation
 
 
 def volume(scene, cue, strip, drive, linear, arrange, smoke, timed_object):
@@ -85,12 +85,13 @@ def volume(scene, cue, strip, drive, linear, arrange, smoke, timed_object):
     flow = nodes.new("ShaderNodeMapping")
     flow.label = "Updraft"
     link(coordinates, flow.inputs[0])
-    flow.inputs["Scale"].default_value = (1.6, 1.6, 5.2)
+    cfg = physics.options(cue["kind"])
+    flow.inputs["Scale"].default_value = (1.6, 1.6, 5.2 * cfg["scale"])
     drive(
         flow.inputs["Location"].driver_add("default_value", 2).driver,
         scene,
         strip,
-        f"{seed % 91} - (frame-begin)*7.8/span",
+        f"{seed % 91} - (frame-begin)*{6.4 + 1.4 * cfg['buoyancy']}/span",
     )
 
     def eddy(vector, scale, detail):
@@ -105,7 +106,7 @@ def volume(scene, cue, strip, drive, linear, arrange, smoke, timed_object):
             n.inputs["W"].driver_add("default_value").driver,
             scene,
             strip,
-            f"{seed % 79}+1.4*(frame-begin)/span",
+            f"{seed % 79}+{0.85 + scale * 0.69}*(frame-begin)/span",
         )
         return n
 
@@ -117,7 +118,7 @@ def volume(scene, cue, strip, drive, linear, arrange, smoke, timed_object):
     amplitude = nodes.new("ShaderNodeVectorMath")
     amplitude.operation = "SCALE"
     link(warp.outputs[0], amplitude.inputs[0])
-    gust = scene["openpyro_turbulence"]
+    gust = scene["openpyro_turbulence"] * cfg["jet_turbulence"]
     link(
         calc("ADD", 0.35, calc("MULTIPLY", height, 2.7 * gust)),
         amplitude.inputs["Scale"],
@@ -143,6 +144,14 @@ def volume(scene, cue, strip, drive, linear, arrange, smoke, timed_object):
     variation = calc(
         "ADD", calc("MULTIPLY", detail, 1.14), calc("MULTIPLY", plume, 0.87)
     )
+    tear = eddy(folded.outputs[0], 6.2, 2.2)
+    micro = eddy(folded.outputs[0], 13.5, 1.2)
+    strain = calc(
+        "ADD",
+        calc("MULTIPLY", calc("SUBTRACT", tear.outputs["Fac"], 0.5), 0.83),
+        calc("MULTIPLY", calc("SUBTRACT", micro.outputs["Fac"], 0.5), 0.48),
+    )
+    variation = calc("ADD", variation, calc("MULTIPLY", strain, cfg["breakup"]))
     spread = calc("MULTIPLY", height, 4.8, True)
     taper = calc("SUBTRACT", 1, calc("MULTIPLY", height, 0.81), True)
     width = 0.59 if cue["kind"] == "Flame Column" else 0.79
@@ -152,8 +161,19 @@ def volume(scene, cue, strip, drive, linear, arrange, smoke, timed_object):
     root = calc("ADD", calc("SUBTRACT", height, base), calc("MULTIPLY", detail, 0.6))
     body = calc("MINIMUM", depth, calc("MINIMUM", tip, calc("ADD", root, 0.09)))
     fill = calc("MULTIPLY", fuel, calc("MULTIPLY", body, 5, True))
+    dilution = calc("MULTIPLY", radius.outputs["Value"], 0.23)
+    age = calc("MULTIPLY", height, calc("ADD", 0.42, calc("MULTIPLY", height, 0.28)))
+    progress = calc("SUBTRACT", calc("ADD", age, dilution), strain, True)
+    remaining = calc("SUBTRACT", 1, progress, True)
+    reaction = calc("MULTIPLY", remaining, 1.55, True)
+    # Pinch off cold islands inside the gas, independent of the outer edge.
+    pocket = calc("ADD", 0.81, calc("MULTIPLY", strain, 2.6 * cfg["breakup"]), True)
+    fill = calc("MULTIPLY", fill, calc("MULTIPLY", reaction, pocket))
     heat = calc(
-        "ADD", calc("SUBTRACT", fill, calc("MULTIPLY", height, 0.71)), variation, True
+        "ADD",
+        calc("SUBTRACT", reaction, calc("MULTIPLY", age, 0.52 * cfg["cooling"])),
+        variation,
+        True,
     )
     palette = nodes.new("ShaderNodeValToRGB")
     link(heat, palette.inputs[0])
@@ -200,53 +220,50 @@ def volume(scene, cue, strip, drive, linear, arrange, smoke, timed_object):
             for v in states
         ],
     )
-    for birth in (0.04, 0.25, 0.49, 0.72):
+    for birth, x, y, h, velocity, soot in combustion.exhaust(cue, scene.render.fps, 4):
         atmosphere.attach(
             scene,
             obj,
             strip,
             smoke,
             drive,
-            Vector((0, 0, birth + 0.06)),
-            Vector((0, 0, 0.31)),
+            Vector((x, y, h)),
+            Vector((0, 0, 0.24 * velocity)),
             birth,
+            strength=soot,
         )
-    count = int(220 * scene["openpyro_ember_density"])
-    if count:
+    count = round(220 * scene["openpyro_ember_density"] * cfg["fragmentation"])
+    tracks, births, spans, strengths = combustion.jet_cache(
+        cue,
+        scene.render.fps,
+        scene["openpyro_wind"],
+        scene["openpyro_turbulence"],
+        count,
+    )
+    obj["openpyro_embers"] = len(tracks)
+    if len(tracks):
+        t = np.linspace(0, 1, 65)
+        paths = []
+        for xyz, birth, span, strength in zip(tracks, births, spans, strengths):
+            cool = np.clip((t - birth) / span, 0, 1)
+            energy = (
+                (t > birth)
+                * strength**2
+                * (1 - cool) ** 2
+                * np.clip((1 - t) * 10, 0, 1)
+            )
+            paths.append(simulation.Stroke(xyz, energy, cool, 0.7, 0.014, 1))
         grains = timed_object(
             scene,
             cue,
             strip,
-            jet_grains(seed, count),
+            paths,
             0.00145,
-            "min(1,max(0,(frame-begin)/max(1,span-1)))",
+            "min(1,max(0,(frame-begin)/span))",
         )
         grains["openpyro_layer"] = True
         grains.parent = obj
     return obj
-
-
-def jet_grains(seed, count):
-    rng = np.random.default_rng(seed)
-    t = np.linspace(0, 1, 65)
-    paths = []
-    for release, life, angle, speed, height, strength, spread in rng.random((count, 7)):
-        age = np.maximum(0, t - 0.09 - release * 0.72)
-        radius = 0.10 + 0.38 * height + age * (0.7 + 2.1 * spread)
-        xyz = np.column_stack(
-            (
-                radius * np.cos(angle * math.tau) + age * 0.42,
-                radius * np.sin(angle * math.tau),
-                0.06
-                + height * 0.53 * min(1, release * 6)
-                + (1.8 * speed + 0.43) * age
-                - age**2,
-            )
-        )
-        cool = np.minimum(1, age / (0.1 + 0.4 * life))
-        energy = (age > 0) * strength**2 * (1 - cool) ** 2 * np.clip((1 - t) * 10, 0, 1)
-        paths.append(simulation.Stroke(xyz, energy, cool, 0.7, 0.014, 1))
-    return paths
 
 
 def build(scene, cue, strip, drive, linear, arrange):

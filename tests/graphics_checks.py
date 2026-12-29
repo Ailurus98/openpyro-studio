@@ -127,4 +127,24 @@ service.execute(
     "configure_environment", dict(environment="Night", view_mode="Photographic")
 )
 assert sample_jet(24) == burning
+# Optional post-roll extends the output range but leaves cue times unchanged.
+gold = model.project("Tail", 30)
+willow = model.cue("Willow", 1, duration=91, seed=127)
+gold.update(cues=[willow], quality="Cinema", view_mode="Photographic")
+service.new_scene(gold)
+s = bpy.context.scene
+assert s.frame_end == 91
+settings = {"tail": 2, "direction": 90, "budget": 4000,
+            "diffusion": 1.5, "dissipation": 0.75}
+service.execute("configure_environment", dict(environment="Night", physics=settings))
+assert service.read(s)["physics"] == settings
+assert s.frame_end == 151 and service.read(s)["cues"][0]["duration"] == 91
+assert 0 < actor(willow)["openpyro_embers"] <= settings["budget"]
+s.frame_set(93)
+graph = bpy.context.evaluated_depsgraph_get()
+assert len(actor(willow).evaluated_get(graph).data.vertices) > 0
+assert all(fc.driver.is_valid for obj in s.objects if obj.animation_data
+           for fc in obj.animation_data.drivers)
+s.frame_set(151)
+assert len(actor(willow).evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices) == 0
 print("GRAPHICS_CONTROLS_OK", bpy.app.version_string)

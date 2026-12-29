@@ -8,7 +8,9 @@ from math import cos, exp, sin, sqrt, tau
 from random import Random
 from typing import NamedTuple
 
-from . import transport
+import numpy as np
+
+from . import physics, transport
 from .paths import strokes
 
 
@@ -69,9 +71,12 @@ def animate(
     size=4.0,
     seconds=1.8,
     wind=0.0,
+    epoch=0.0,
+    physical=False,
 ):
     """Integrate all stars together before emitting the timed curves."""
     style = PROFILES[kind]
+    cfg = physics.options(kind)
     canopy = kind in ("Kamuro", "Nishiki Kamuro", "Willow", "Palm", "Brocade Rain")
     shell = stream(seed, 0)
     gap = shell.random() * tau
@@ -125,10 +130,17 @@ def animate(
         else:
             sparse = sector * gap_radius + z * gap_height > 0.85
         skip = rng.random()
-        if skip < variation * (0.78 if sparse else 0.046):
+        if skip < variation * (
+            0.78 if sparse else (cfg["missing"] if physical else 0.046)
+        ):
             continue
         speed = style.extent * (
-            1 + variation * (rng.uniform(-0.275, 0.20) + 0.079 * sin(4 * sector + gap))
+            1
+            + variation
+            * (
+                rng.uniform(-0.275, 0.20) * cfg["speed_spread"] / 0.09
+                + 0.079 * sin(4 * sector + gap)
+            )
         )
         if kind == "Pistil" and i % 3 == 0:
             speed *= 0.435
@@ -152,7 +164,10 @@ def animate(
             impulse *= 1.65 if spall else 3.03
             resistance *= 2.15 if spall else 1.78
         velocities.append((x * impulse, y * impulse, z * impulse))
-        life = style.life + variation * rng.uniform(-0.18, 0.12)
+        life = (
+            style.life
+            + variation * rng.uniform(-0.18, 0.12) * cfg["life_spread"] / 0.22
+        )
         if rng.random() < 0.14:
             life *= 1 - variation * rng.uniform(0.27, 0.61)
         life = min(1.0, life * lifetime)
@@ -167,8 +182,19 @@ def animate(
                 life *= 0.44
         # Cross-section grows more slowly than mass. Thin willow strands
         # follow the air sooner, thick ones retain more downward momentum.
-        drag_gains.append(resistance / width**0.86 if canopy else resistance)
+        drag_gains.append(
+            resistance
+            / width ** ((0.86 if canopy else 0.18) * cfg["mass_spread"] / 0.35)
+        )
         properties.append((rng, life, phase, rate, width))
+    samples = np.random.default_rng([seed, 657]).uniform(-1, 1, (len(properties), 4))
+    delay = np.minimum(
+        0.05, cfg["delay"] * (0.5 + 0.5 * samples[:, 0]) ** 2 * variation / seconds
+    )
+    if physical:
+        # Convected finite source with angular velocity about the shell axis.
+        velocities = np.asarray(velocities)
+        velocities[:, :2] += cfg["spin"] * samples[:, [2, 1]] * [-1, 1]
     solved = transport.solve(
         velocities,
         drag_gains,
@@ -179,8 +205,12 @@ def animate(
         seconds,
         wind,
         turbulence,
+        onset=delay if physical else None,
+        source=0.012 * variation * samples[:, 1:] if physical else None,
+        epoch=epoch,
+        steps=cfg["steps"],
     )
-    for track, (rng, life, phase, rate, width) in zip(solved, properties):
+    for track, onset, (rng, life, phase, rate, width) in zip(solved, delay, properties):
         power = width**1.8 * (1 + variation * rng.uniform(-0.45, 0.51))
         tail = style.tail * (1 + variation * rng.uniform(-0.71, 0.48))
         if rng.random() < variation * 0.16:
@@ -192,12 +222,23 @@ def animate(
         fade = rng.uniform(0.09, 0.29) if sputter else (0.31 if canopy else 0.19)
         pts = list(map(tuple, track.tolist()))
         energy, heat = [], []
+        if physical:
+            # Smooth correlated fuel fluctuations in seconds. Keep these
+            # separate from the stream that selects flight parameters.
+            knots = max(3, min(65, round(11 * seconds)))
+            fluct = np.interp(
+                np.linspace(0, 1, 65),
+                np.linspace(0, 1, knots),
+                [rng.random() for _ in range(knots)],
+            )
         for step in range(65):
             t = step / 64
             a = t / life
             flick = (
                 0.5 + 0.31 * sin(rate * t + phase) + 0.19 * sin(2.65 * rate * t - phase)
             )
+            if physical:
+                flick = fluct[step]
             modulation = (0.21 + 1.28 * flick) if stutter else (0.64 + 0.63 * flick)
             if stutter:
                 modulation *= 0.04 + 1.6 * smooth((flick - 0.26) * 2.5)
@@ -206,9 +247,13 @@ def animate(
                 pulse = 0.055 + 4.2 * rng.random() ** 4
                 brightness *= 1 + variation * smooth((a - 0.64) / 0.2) * (pulse - 1)
             brightness *= exp(-style.burn * a) * smooth((1 - a) / fade)
+            if physical:
+                brightness *= smooth((t - onset) * seconds / cfg["ignition"])
             energy.append(brightness)
             heat.append(smooth((a - 0.12) / 0.78))
         yield Stroke(pts, energy, heat, width, tail, life)
+        if physical:
+            continue
         # Detached, short-lived cinders inherit a little velocity at release.
         if rng.random() < variation * (0.58 if canopy else 0.24):
             j = int(life * rng.uniform(0.23, 0.76) * 64)

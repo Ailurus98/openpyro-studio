@@ -9,8 +9,10 @@ import zipfile
 from collections import deque
 from copy import deepcopy
 from pathlib import Path
+
 import bpy
-from . import model, visuals, music, compat, design, review
+
+from . import compat, design, model, music, physics, review, visuals
 
 KEY = "openpyro_project"
 history = {}
@@ -73,6 +75,9 @@ def refresh_markers(scene, p):
         + [compat.end(s) - 1 for s in scene.sequence_editor.strips]
         + ([m["source"] for m in p["markers"]] if not p["audio"] else [])
     )
+    tail = round(p.get("physics", {}).get("tail", 0) * p["fps"])
+    if tail:
+        scene.frame_end = min(model.LAST_FRAME, scene.frame_end + tail)
 
 
 def read(scene):
@@ -131,9 +136,14 @@ def read(scene):
         )
     model.validate(q)
     if q != p:
-        for strip, c in copies:
-            strip["openpyro_id"] = c["id"]
-            visuals.make_visual(scene, c, strip, q["effects"])
+        if copies:
+            with physics.configure(**q["physics"]):
+                for obj in scene.objects:
+                    if obj.get("openpyro_id") in ordered:
+                        physics.spend(int(obj.get("openpyro_embers", 0)))
+                for strip, c in copies:
+                    strip["openpyro_id"] = c["id"]
+                    visuals.make_visual(scene, c, strip, q["effects"])
         for obj in list(scene.objects):
             uid = obj.get("openpyro_id")
             if uid in original and uid not in ordered:
@@ -148,6 +158,7 @@ def read(scene):
     return q
 
 
+@physics.show_scope
 def sync(scene, p, old=None):
     by_id = strips(scene)
     objects = {o["openpyro_id"]: o for o in scene.objects if "openpyro_id" in o}
@@ -167,6 +178,7 @@ def sync(scene, p, old=None):
         any(
             old.get(k) != p[k]
             for k in (
+                "physics",
                 "irregularity",
                 "turbulence",
                 "view_mode",
@@ -177,6 +189,12 @@ def sync(scene, p, old=None):
         )
         or (old["camera"] == "Waterfront") != scene["openpyro_waterfront"]
     )
+    # Incremental edits must count surviving caches against the same cap.
+    if old and not refresh_motion:
+        for cue in p["cues"]:
+            key = cue["id"]
+            if key in objects and key in by_id and before.get(key) == cue:
+                physics.spend(int(objects[key].get("openpyro_embers", 0)))
     # Remove changed strips first so valid batch moves can exchange occupied slots.
     for uid in set(by_id) | set(objects):
         if uid in next_ids and uid in before:
@@ -614,6 +632,8 @@ def execute(op, args=None):
         model.change(q, a["cue_ids"], a["changes"], a.get("duplicate", False))
     elif op == "configure_environment":
         q["environment"] = a["environment"]
+        if a.get("physics") is not None:
+            q["physics"] = a["physics"]
         for key in (
             "wind",
             "smoke",
