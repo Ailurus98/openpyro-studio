@@ -275,7 +275,7 @@ def surface(c, timed=False):
     hot.inputs[2].default_value = (0.045, 0.035, 0.022, 1)
     link(glow.outputs[0], hot.inputs[0])
     color = ramp.outputs["Color"]
-    if timed and c["kind"] in simulation.PROFILES:
+    if timed and c["kind"] != "Ascent":
         # Confine the hot tip to a smaller fraction of the luminous spline.
         glow.inputs[1].default_value = 11
         hot.inputs[2].default_value = (0.021, 0.016, 0.01, 1)
@@ -643,11 +643,15 @@ def motion_layer(scene, c, strip):
     atmosphere.attach(
         scene, obj, strip, smoke_material(shell=True), drive, seed=c["seed"]
     )
-    if scene.get("openpyro_waterfront"):
+    waterfront = scene.get("openpyro_waterfront")
+    if waterfront:
         reflection_lights(scene, obj, strip, paths, c)
+    aerial = c["kind"] not in FANS + ("Fountain", "Comet") and c["z"] > 0.25
+    if aerial and (waterfront or scene.get("openpyro_photographic")):
         # The lead-in and its smoke follow native strip moves. The bright tip
         # meets the burst center at the strip's first frame.
-        up, lead = simulation.ascent(obj.location, c["seed"])
+        origin = None if waterfront else (c["x"] - 0.35, c["y"] - 0.22, 0.12)
+        up, lead = simulation.ascent(obj.location, c["seed"], origin)
         local = [tuple((Vector(pt) - obj.location) / c["size"]) for pt in up]
         path = simulation.Stroke(
             local,
@@ -733,8 +737,14 @@ def motion_layer(scene, c, strip):
 
 def make_layer(scene, c, strip, layer=None):
     if c["kind"] in model.FLAMES:
+        if scene.get("openpyro_photographic"):
+            return flames.volume(
+                scene, c, strip, drive, linear, arrange, smoke_material(), timed_object
+            )
         return flames.build(scene, c, strip, drive, linear, arrange)
-    if not layer and c["kind"] in simulation.PROFILES:
+    if not layer and (
+        c["kind"] in simulation.PROFILES or scene.get("openpyro_photographic")
+    ):
         return motion_layer(scene, c, strip)
     verts, edges, ages, energy = [], [], [], []
     curves = (

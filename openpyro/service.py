@@ -155,6 +155,7 @@ def sync(scene, p, old=None):
     next_ids = {c["id"] for c in p["cues"]}
     ed = scene.sequence_editor
     scene.render.fps = p["fps"]
+    scene["openpyro_photographic"] = p["view_mode"] == "Photographic"
     scene["openpyro_ember_density"] = (
         p["ember_density"] if p["view_mode"] == "Photographic" else 0.0
     )
@@ -193,7 +194,15 @@ def sync(scene, p, old=None):
             and key in by_id
             and old["effects"].get(c["kind"]) == p["effects"].get(c["kind"])
         ):
-            if refresh_motion and c["kind"] in visuals.simulation.PROFILES:
+            if (
+                refresh_motion
+                and c["kind"] in model.KINDS
+                and (
+                    c["kind"] in visuals.simulation.PROFILES
+                    or p["view_mode"] == "Photographic"
+                    or old["view_mode"] == "Photographic"
+                )
+            ):
                 visuals.drop_visual(objects[key])
                 objects[key] = visuals.make_visual(scene, c, by_id[key], p["effects"])
             continue

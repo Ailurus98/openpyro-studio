@@ -32,6 +32,7 @@ PROFILES = {
     "Spider": Profile(2.95, 0.34, 1.04, 0.29, 0.80, 1.65, 0.32),
     "Willow": Profile(3.12, 1.64, 1.0, 0.34, 0.96, 0.51, 0.85),
     "Kamuro": Profile(2.93, 1.65, 1.02, 0.31, 0.975, 0.65, 0.92),
+    "Nishiki Kamuro": Profile(2.76, 1.88, 1.07, 0.32, 0.99, 0.43, 1.0),
     "Palm": Profile(1.69, 1.22, 1.17, 0.40, 0.93, 0.84, 0.67),
 }
 
@@ -71,7 +72,7 @@ def animate(
 ):
     """Integrate all stars together before emitting the timed curves."""
     style = PROFILES[kind]
-    canopy = kind in ("Kamuro", "Willow", "Palm", "Brocade Rain")
+    canopy = kind in ("Kamuro", "Nishiki Kamuro", "Willow", "Palm", "Brocade Rain")
     shell = stream(seed, 0)
     gap = shell.random() * tau
     tilt = shell.uniform(-0.09, 0.09) * variation
@@ -82,6 +83,9 @@ def animate(
     guides = list(strokes(kind, seed))
     if kind == "Spider":
         guides = guides * 2 + guides[:5]
+    if kind == "Willow":
+        # Fill the gaps between the original bearings with a second tier.
+        guides += list(strokes(kind, seed + 1))[::2]
     velocities, drag_gains, falls, properties = [], [], [], []
     for i, guide in enumerate(guides):
         rng = stream(seed, i + 1)
@@ -112,7 +116,7 @@ def animate(
                 rng.uniform(0.19, 1.14) if kind != "Palm" else rng.uniform(0.57, 1.33)
             )
             x, y, z = x / h * cos(pitch), y / h * cos(pitch), sin(pitch)
-            if kind == "Kamuro":
+            if kind in ("Kamuro", "Nishiki Kamuro"):
                 z += 0.12
         sector = x * cos(gap) + y * sin(gap)
         # Thin a cap at a different elevation on each shell.
@@ -140,6 +144,13 @@ def animate(
         falls.append((1.2 if canopy else 1.0) * (1.96 + 2.62 * style.sag) * gravity)
         norm = max(1.0e-6, sqrt(x * x + y * y + z * z))
         impulse = (1.13 if canopy else 1.0) * (3.56 + 0.21 * style.drag) * speed / norm
+        if kind == "Chrysanthemum":
+            # The break has two populations. Small spall stops close to
+            # the center while the outer stars spend most of their speed
+            # in the first quarter of the flight.
+            spall = i % 5 == 0
+            impulse *= 1.65 if spall else 3.03
+            resistance *= 2.15 if spall else 1.78
         velocities.append((x * impulse, y * impulse, z * impulse))
         life = style.life + variation * rng.uniform(-0.18, 0.12)
         if rng.random() < 0.14:
@@ -149,6 +160,11 @@ def animate(
         rate = rng.uniform(18, 57)
         grain = rng.random()
         width = 1 + variation * (grain - 0.43) * 1.14
+        if kind == "Chrysanthemum":
+            resistance /= width**0.35
+            if spall:
+                width *= 0.65
+                life *= 0.44
         # Cross-section grows more slowly than mass. Thin willow strands
         # follow the air sooner, thick ones retain more downward momentum.
         drag_gains.append(resistance / width**0.86 if canopy else resistance)
@@ -231,9 +247,10 @@ def platform(x):
     return max(-4, min(4, round(x / 3.2))) * 3.2
 
 
-def ascent(center, seed):
+def ascent(center, seed, origin=None):
     """Visual link between a floating stage and the first point of the burst."""
     x, y, z = center
+    ox, oy, oz = origin if origin is not None else (platform(x), 0, 0.18)
     r = stream(seed, 91000)
     dx, dy = r.uniform(-0.52, 0.52), r.uniform(-0.33, 0.33)
     duration = r.uniform(0.86, 1.26)
@@ -244,11 +261,9 @@ def ascent(center, seed):
         arc = 4 * t * (1 - t)
         points.append(
             (
-                platform(x) * (1 - t)
-                + x * t
-                + arc * (dx + 0.047 * sin(phase + 14 * t)),
-                y * t + arc * (dy + 0.047 * cos(phase + 14 * t)),
-                0.18 + (z - 0.18) * t * (1.94 - 0.94 * t),
+                ox * (1 - t) + x * t + arc * (dx + 0.047 * sin(phase + 14 * t)),
+                oy * (1 - t) + y * t + arc * (dy + 0.047 * cos(phase + 14 * t)),
+                oz + (z - oz) * t * (1.94 - 0.94 * t),
             )
         )
     points[-1] = tuple(center)

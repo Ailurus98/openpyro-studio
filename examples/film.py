@@ -5,7 +5,7 @@ import subprocess
 
 import cv2 as cv
 import numpy as np
-from numba import njit
+from numba import njit, prange
 
 from examples import film_city as city
 from examples import film_smoke as smoke
@@ -22,7 +22,7 @@ def rgb(hex_string):
 
 
 class Burst:
-    def __init__(self, c, p):
+    def __init__(self, c, p, *, lift_from=None):
         self.kind = c["kind"]
         self.start = (c["start"] - 1) / p["fps"]
         self.duration = (c["duration"] - 1) / p["fps"]
@@ -30,7 +30,8 @@ class Burst:
         self.center = np.array([c[k] for k in "xyz"])
         self.ca = rgb(c["color"])
         self.cb = rgb(c["end_color"])
-        self.warm = simulation.PROFILES[self.kind].warmth
+        profile = simulation.PROFILES.get(self.kind)
+        self.warm = profile.warmth if profile else 0.15
         self.detail = p["ember_density"] if p["view_mode"] == "Photographic" else 0.0
         paths, self.fragments = embers.trails(
             c, p["irregularity"], p["turbulence"], self.detail, p["wind"], p["fps"]
@@ -44,7 +45,7 @@ class Burst:
             [np.column_stack((s.energy, s.heat)) for s in paths], "f"
         )
         self.params = np.array([[s.width, s.tail, s.life, s.birth] for s in paths], "f")
-        self.up, self.lead = simulation.ascent(self.center, c["seed"])
+        self.up, self.lead = simulation.ascent(self.center, c["seed"], lift_from)
         main = [(pts, s.life) for pts, s in zip(self.xyz, paths) if s.birth == 0]
         self.events = list(smoke.deposits(c, main, self.up, self.lead, p["fps"]))
         self.xyz = self.xyz * self.size + self.center
@@ -415,11 +416,11 @@ def shoulder(value, knee):
     return 1 - 0.25 / (1 + 4 * (v - 0.75))
 
 
-@njit(cache=True)
+@njit(cache=True, parallel=True)
 def develop(buf, exposure, latitude, saturation, grain, noise):
     result = np.empty(buf.shape, np.uint8)
     knee = 2.0 ** (latitude * 0.35 - 1.75)
-    for j in range(H):
+    for j in prange(H):
         for i in range(W):
             vig = 1 - 0.12 * ((i - 960) / 960) ** 2 - 0.096 * ((j - 540) / 540) ** 2
             power = exposure * vig

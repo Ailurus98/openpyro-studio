@@ -4,6 +4,249 @@ import math
 from random import Random
 
 import bpy
+import numpy as np
+from mathutils import Vector
+
+from . import atmosphere, combustion, simulation
+
+
+def volume(scene, cue, strip, drive, linear, arrange, smoke, timed_object):
+    """Closed domain with advected procedural fire. Only the gas emits."""
+    mesh = bpy.data.meshes.new("Jet domain")
+    mesh.from_pydata(
+        [(x, y, z) for z in (0, 1.4) for y in (-1.6, 1.6) for x in (-1.6, 1.6)],
+        [],
+        [
+            (0, 2, 3, 1),
+            (4, 5, 7, 6),
+            (0, 1, 5, 4),
+            (2, 6, 7, 3),
+            (0, 4, 6, 2),
+            (1, 3, 7, 5),
+        ],
+    )
+    obj = bpy.data.objects.new(cue["kind"], mesh)
+    obj["openpyro_id"] = cue["id"]
+    obj["openpyro_flame_volume"] = True
+    scene.collection.objects.link(obj)
+    obj.location = tuple(cue[k] for k in "xyz")
+    obj.scale = (cue["width"], cue["width"], cue["size"])
+    obj.display_type = "WIRE"
+    drive(
+        obj.driver_add("hide_render").driver,
+        scene,
+        strip,
+        "frame < begin or frame >= begin+span",
+    )
+    seed = cue["seed"]
+    states = [combustion.jet(cue["kind"], seed, i / 64) for i in range(65)]
+
+    def envelope(fc, values):
+        # Sample the shared gas envelope in strip time. Native strip trims,
+        # copies and backward seeks work with no frame-change callback.
+        drive(fc.driver, scene, strip, "-1 if frame<begin else (frame-begin)*64/span")
+        for modifier in list(fc.modifiers):
+            fc.modifiers.remove(modifier)
+        fc.keyframe_points.add(66)
+        for i, (key, val) in enumerate(zip(fc.keyframe_points, [0.0, *values])):
+            key.co = (i - 1, float(val))
+            key.interpolation = "LINEAR"
+        fc.extrapolation = "CONSTANT"
+        fc.update()
+
+    mat = bpy.data.materials.new("OpenPyro | Combustion")
+    mat.use_nodes = True
+    mesh.materials.append(mat)
+    nodes, link = mat.node_tree.nodes, mat.node_tree.links.new
+    nodes.clear()
+
+    def calc(operation, a, b, clamp=False):
+        n = nodes.new("ShaderNodeMath")
+        n.operation = operation
+        n.use_clamp = clamp
+        for value, socket in zip((a, b), n.inputs):
+            if isinstance(value, (float, int)):
+                socket.default_value = value
+            else:
+                link(value, socket)
+        return n.outputs[0]
+
+    channels = []
+    for name, values in zip(combustion.Jet._fields, zip(*states)):
+        n = nodes.new("ShaderNodeValue")
+        n.label = name.title()
+        envelope(n.outputs[0].driver_add("default_value"), values)
+        channels.append(n.outputs[0])
+    front, base, fuel, flash = channels
+    coordinates = nodes.new("ShaderNodeTexCoord").outputs["Object"]
+    split = nodes.new("ShaderNodeSeparateXYZ")
+    link(coordinates, split.inputs[0])
+    height = split.outputs[2]
+    flow = nodes.new("ShaderNodeMapping")
+    flow.label = "Updraft"
+    link(coordinates, flow.inputs[0])
+    flow.inputs["Scale"].default_value = (1.6, 1.6, 5.2)
+    drive(
+        flow.inputs["Location"].driver_add("default_value", 2).driver,
+        scene,
+        strip,
+        f"{seed % 91} - (frame-begin)*7.8/span",
+    )
+
+    def eddy(vector, scale, detail):
+        n = nodes.new("ShaderNodeTexNoise")
+        n.noise_dimensions = "4D"
+        link(vector, n.inputs["Vector"])
+        n.inputs["Scale"].default_value = scale
+        n.inputs["Detail"].default_value = detail
+        n.inputs["Roughness"].default_value = 0.62
+        n.inputs["Distortion"].default_value = 0.24
+        drive(
+            n.inputs["W"].driver_add("default_value").driver,
+            scene,
+            strip,
+            f"{seed % 79}+1.4*(frame-begin)/span",
+        )
+        return n
+
+    large = eddy(flow.outputs[0], 0.89, 2)
+    warp = nodes.new("ShaderNodeVectorMath")
+    warp.operation = "SUBTRACT"
+    link(large.outputs["Color"], warp.inputs[0])
+    warp.inputs[1].default_value = (0.5, 0.5, 0.5)
+    amplitude = nodes.new("ShaderNodeVectorMath")
+    amplitude.operation = "SCALE"
+    link(warp.outputs[0], amplitude.inputs[0])
+    gust = scene["openpyro_turbulence"]
+    link(
+        calc("ADD", 0.35, calc("MULTIPLY", height, 2.7 * gust)),
+        amplitude.inputs["Scale"],
+    )
+    warped = nodes.new("ShaderNodeVectorMath")
+    warped.operation = "ADD"
+    link(amplitude.outputs[0], warped.inputs[0])
+    link(coordinates, warped.inputs[1])
+    radial = nodes.new("ShaderNodeVectorMath")
+    radial.operation = "MULTIPLY"
+    link(warped.outputs[0], radial.inputs[0])
+    radial.inputs[1].default_value = (1, 1, 0)
+    radius = nodes.new("ShaderNodeVectorMath")
+    radius.operation = "LENGTH"
+    link(radial.outputs[0], radius.inputs[0])
+    folded = nodes.new("ShaderNodeVectorMath")
+    folded.operation = "ADD"
+    link(flow.outputs[0], folded.inputs[0])
+    link(amplitude.outputs[0], folded.inputs[1])
+    fine = eddy(folded.outputs[0], 2.6, 4.5)
+    detail = calc("SUBTRACT", fine.outputs["Fac"], 0.5)
+    plume = calc("SUBTRACT", large.outputs["Fac"], 0.5)
+    variation = calc(
+        "ADD", calc("MULTIPLY", detail, 1.14), calc("MULTIPLY", plume, 0.87)
+    )
+    spread = calc("MULTIPLY", height, 4.8, True)
+    taper = calc("SUBTRACT", 1, calc("MULTIPLY", height, 0.81), True)
+    width = 0.59 if cue["kind"] == "Flame Column" else 0.79
+    edge = calc("ADD", 0.12, calc("MULTIPLY", width, calc("MULTIPLY", spread, taper)))
+    depth = calc("SUBTRACT", calc("ADD", edge, variation), radius.outputs["Value"])
+    tip = calc("ADD", calc("SUBTRACT", front, height), variation)
+    root = calc("ADD", calc("SUBTRACT", height, base), calc("MULTIPLY", detail, 0.6))
+    body = calc("MINIMUM", depth, calc("MINIMUM", tip, calc("ADD", root, 0.09)))
+    fill = calc("MULTIPLY", fuel, calc("MULTIPLY", body, 5, True))
+    heat = calc(
+        "ADD", calc("SUBTRACT", fill, calc("MULTIPLY", height, 0.71)), variation, True
+    )
+    palette = nodes.new("ShaderNodeValToRGB")
+    link(heat, palette.inputs[0])
+    ramp = palette.color_ramp
+    ramp.elements[0].color = linear("#a91d03")
+    ramp.elements[1].color = linear("#fffdeb")
+    for pos, color in (
+        (0.36, cue["end_color"]),
+        (0.73, cue["color"]),
+        (0.91, "#fff2a0"),
+    ):
+        ramp.elements.new(pos).color = linear(color)
+    emission = nodes.new("ShaderNodeEmission")
+    link(palette.outputs[0], emission.inputs["Color"])
+    power = calc("ADD", calc("MULTIPLY", heat, heat), flash)
+    gain = calc("ADD", 0.68, calc("MULTIPLY", power, 23.0))
+    link(calc("MULTIPLY", fill, gain), emission.inputs["Strength"])
+    absorption = nodes.new("ShaderNodeVolumeAbsorption")
+    absorption.inputs["Color"].default_value = (0.17, 0.06, 0.02, 1)
+    link(calc("MULTIPLY", fill, 2.4), absorption.inputs["Density"])
+    shader = nodes.new("ShaderNodeAddShader")
+    link(emission.outputs[0], shader.inputs[0])
+    link(absorption.outputs[0], shader.inputs[1])
+    link(shader.outputs[0], nodes.new("ShaderNodeOutputMaterial").inputs["Volume"])
+    arrange(mat.node_tree)
+
+    light = bpy.data.lights.new("Jet spill", "POINT")
+    light.color = linear(cue["color"])[:3]
+    light.shadow_soft_size = 0.35
+    lamp = bpy.data.objects.new("Jet illumination", light)
+    lamp["openpyro_lamp"] = True
+    scene.collection.objects.link(lamp)
+    lamp.parent = obj
+    envelope(
+        lamp.driver_add("location", 2),
+        [v.base + 0.29 * (v.front - v.base) for v in states],
+    )
+    envelope(
+        light.driver_add("energy"),
+        [
+            243
+            * cue["size"]
+            * (v.fuel * max(0, v.front - v.base) ** 0.62 + 2 * v.flash)
+            for v in states
+        ],
+    )
+    for birth in (0.04, 0.25, 0.49, 0.72):
+        atmosphere.attach(
+            scene,
+            obj,
+            strip,
+            smoke,
+            drive,
+            Vector((0, 0, birth + 0.06)),
+            Vector((0, 0, 0.31)),
+            birth,
+        )
+    count = int(220 * scene["openpyro_ember_density"])
+    if count:
+        grains = timed_object(
+            scene,
+            cue,
+            strip,
+            jet_grains(seed, count),
+            0.00145,
+            "min(1,max(0,(frame-begin)/max(1,span-1)))",
+        )
+        grains["openpyro_layer"] = True
+        grains.parent = obj
+    return obj
+
+
+def jet_grains(seed, count):
+    rng = np.random.default_rng(seed)
+    t = np.linspace(0, 1, 65)
+    paths = []
+    for release, life, angle, speed, height, strength, spread in rng.random((count, 7)):
+        age = np.maximum(0, t - 0.09 - release * 0.72)
+        radius = 0.10 + 0.38 * height + age * (0.7 + 2.1 * spread)
+        xyz = np.column_stack(
+            (
+                radius * np.cos(angle * math.tau) + age * 0.42,
+                radius * np.sin(angle * math.tau),
+                0.06
+                + height * 0.53 * min(1, release * 6)
+                + (1.8 * speed + 0.43) * age
+                - age**2,
+            )
+        )
+        cool = np.minimum(1, age / (0.1 + 0.4 * life))
+        energy = (age > 0) * strength**2 * (1 - cool) ** 2 * np.clip((1 - t) * 10, 0, 1)
+        paths.append(simulation.Stroke(xyz, energy, cool, 0.7, 0.014, 1))
+    return paths
 
 
 def build(scene, cue, strip, drive, linear, arrange):

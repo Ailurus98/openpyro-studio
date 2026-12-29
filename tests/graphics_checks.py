@@ -4,7 +4,7 @@ import bpy
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
-from openpyro import model, service, design
+from openpyro import model, service, design  # noqa: E402
 
 p = model.project("Graphics controls", 24)
 p.update(camera="Harbor", quality="Cinema")
@@ -80,4 +80,51 @@ s.frame_set(55)
 assert positions == [o.location for o in evaluated_trails()]
 service.execute("configure_quality", dict(quality="Preview"))
 assert all(o.hide_viewport for o in trails)
+
+# Photographic cues replace the preview mesh with closed, emitting gas.
+photo = model.project("Cold seek", 30)
+jet = model.cue("Flame Burst", 10, duration=36, seed=110)
+fan = model.cue("Gold Fan", 10, track=2, duration=52, z=0)
+photo.update(
+    cues=[jet, fan], quality="Cinema", view_mode="Photographic", minimum_end=150
+)
+service.new_scene(photo)
+s = bpy.context.scene
+
+
+def actor(cue):
+    return next(o for o in s.objects if o.get("openpyro_id") == cue["id"])
+
+
+def sample_jet(frame):
+    s.frame_set(frame)
+    graph = bpy.context.evaluated_depsgraph_get()
+    obj = actor(jet).evaluated_get(graph)
+    children = [child.evaluated_get(graph) for child in actor(jet).children]
+    tree = obj.active_material.node_tree
+    output = next(n for n in tree.nodes if n.type == "OUTPUT_MATERIAL")
+    assert output.inputs["Volume"].is_linked and not output.inputs["Surface"].is_linked
+    power = next(o.data.energy for o in children if o.get("openpyro_lamp"))
+    fuel = next(n.outputs[0].default_value for n in tree.nodes if n.label == "Fuel")
+    smoke = sum(
+        o.color[3] for o in children if o.get("openpyro_smoke") and not o.hide_render
+    )
+    return power, fuel, smoke
+
+
+assert sample_jet(1) == (0, 0, 0)
+assert actor(fan)["openpyro_embers"] > 1000
+burning = sample_jet(24)
+assert burning[0] > 100 and burning[1] > 0
+assert sample_jet(56)[:2] == (0, 0) and sample_jet(56)[2] > 0
+assert sample_jet(24) == burning
+service.execute(
+    "configure_environment", dict(environment="Night", view_mode="Designer")
+)
+assert not actor(jet).get("openpyro_flame_volume")
+assert not actor(fan).get("openpyro_embers")
+service.execute(
+    "configure_environment", dict(environment="Night", view_mode="Photographic")
+)
+assert sample_jet(24) == burning
 print("GRAPHICS_CONTROLS_OK", bpy.app.version_string)

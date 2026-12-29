@@ -22,6 +22,7 @@ Want to start with music? Download [Neon](https://github.com/Ailurus98/openpyro-
 
 | Project | Try this |
 | --- | --- |
+| [Sky Run](docs/sky-run.md) | Fly through all 51 effects with volumetric flame jets, drifting smoke and stereo sound. |
 | [Harbor Lights](examples/Harbor%20Lights.opyro) | Change the wind and compare the flight of thin and heavy sparks over water. |
 | [Ember Atlas](examples/Ember%20Atlas.opyro) | Scrub through 30 effects, including Saturn, Pixel Heart and Brocade Crown. |
 | [Midnight Canopy](examples/Midnight%20Canopy.opyro) | Stage a concert finale with fans, arches and virtual flame columns. |

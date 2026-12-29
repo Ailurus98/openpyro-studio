@@ -8,7 +8,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import simulation
+from . import particles, simulation
+from .paths import FANS, strokes
 from .transport import curl as curl  # noqa: PLC0414 - re-export for existing callers
 from .transport import mass_fraction, relax, wind_field
 
@@ -19,11 +20,12 @@ PROFILES = {
     "Peony": (12, 0.078, 0.32),
     "Dahlia": (17, 0.11, 0.26),
     "Pistil": (21, 0.13, 0.30),
-    "Chrysanthemum": (54, 0.19, 0.41),
+    "Chrysanthemum": (82, 0.19, 0.15),
     "Spider": (148, 0.22, 0.52),
     "Palm": (120, 0.23, 0.38),
-    "Willow": (119, 0.28, 0.56),
-    "Kamuro": (145, 0.29, 0.55),
+    "Willow": (119, 0.30, 0.11),
+    "Kamuro": (145, 0.29, 0.12),
+    "Nishiki Kamuro": (128, 0.31, 0.09),
 }
 KNOTS = 6
 
@@ -46,7 +48,15 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
     """
     if not density:
         return None
-    rate, persistence, _ = PROFILES[c["kind"]]
+    kind = c["kind"]
+    if kind in PROFILES:
+        rate, persistence, _ = PROFILES[kind]
+    elif kind in FANS or kind in ("Comet", "Fountain"):
+        rate, persistence = 96, 0.20
+    elif kind in particles.CASCADES or kind == "Waterfall Shell":
+        rate, persistence = 82, 0.26
+    else:
+        rate, persistence = 29, 0.115
     parents = [p for p in paths if not p.birth]
     rng = np.random.default_rng([c["seed"], 0xB10550])
     count = len(parents)
@@ -107,6 +117,9 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
         points[:, knot] = points[:, knot - 1] + dt * 0.5 * (v0 + velocity)
     # Short flare, independent delayed glints and a dim cooling tail.
     peak = (0.02 + 0.71 * draw() ** 3) * gain**0.69 * radius**1.4
+    if kind in ("Willow", "Nishiki Kamuro", "Kamuro"):
+        # Keep a bank of fine gold glitter visible during the descent.
+        peak *= 1.45 + 2.35 * age**2
     peak[cinder] *= 3.6
     glint = np.exp(-(((u - 0.78 * draw()[:, None]) / 0.16) ** 2))
     energy = (
@@ -127,9 +140,68 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
     )
 
 
+def guided(c, variation, turbulence, wind, seconds):
+    """Retain authored turns and outlines, then let their grains separate."""
+    kind = c["kind"]
+    outline = kind in particles.SHAPES + particles.RINGS + ("Ring", "Ghost Ring")
+    fan = kind in FANS
+    jets = fan or kind in ("Fountain", "Comet")
+    seed = c["seed"]
+    guides = np.asarray(list(strokes(kind, seed, c["gravity"], c["drag"])))
+    t = np.linspace(0, 1, 65)
+    points = np.arange(guides.shape[1])
+    center = np.array([c[k] for k in "xyz"])
+    for i, guide in enumerate(guides):
+        rng = simulation.stream(seed, 33000 + i)
+        phase = rng.uniform(0, np.pi * 2)
+        width = 1 + variation * rng.uniform(-0.39, 0.42)
+        life = min(1, (0.83 + variation * rng.uniform(-0.24, 0.17)) * c["ember_life"])
+        # Keep a short recognition window before gravity breaks the outline.
+        # Saturn's inner shell loses speed sooner than the inclined outer ring.
+        rate = 1.6 if jets else 2.15
+        if outline:
+            rate = 3.6 if kind == "Saturn" and i % 2 else 2.65
+            life *= min(1, 2.15 / min(seconds, 3.0))
+        rate *= 1 + variation * rng.uniform(-0.10, 0.12)
+        q = 1 - (1 - t) ** rate
+        xyz = np.column_stack([np.interp(q * points[-1], points, v) for v in guide.T])
+        if outline:
+            xyz *= 1 + variation * rng.uniform(-0.036, 0.036)
+            xyz[:, 1] += q * variation * rng.uniform(-0.056, 0.056)
+        # Air, gravity and residual momentum take over progressively. Sample
+        # the common curl field in world coordinates, including on a seek.
+        drift = np.maximum(0, t * min(seconds, 3.0) - (0.53 if outline else 0.18))
+        drift = np.minimum(1.9, drift)
+        field = wind_field(xyz * c["size"] + center, seconds * t, wind, turbulence)
+        field += variation * np.array([rng.uniform(-0.33, 0.33) for _ in range(3)])
+        xyz += field * (drift**1.45 / max(2, c["size"] * width))[:, None]
+        if outline:
+            xyz[:, 2] -= 0.22 * c["gravity"] * drift**2 / width
+        if kind in particles.SWARMS:
+            xyz[:, 0] += variation * t * 0.12 * np.sin(phase + q * 19 + 6 * t**2)
+        age = t / life
+        gain = width**1.7 * (1 + variation * rng.uniform(-0.41, 0.48))
+        if fan:
+            gain *= 3.5 if i % 13 == 0 else 0.17
+        light = gain * np.clip((1 - age) * 4, 0, 1) ** 1.55
+        light *= 1 + variation * (
+            0.36 * np.sin(phase + 48 * t) + 0.21 * np.sin(98 * t - phase)
+        )
+        if kind in particles.PRESETS:
+            light *= np.array([particles.emission(kind, i, v, seed)[0] for v in t])
+        if kind in ("Strobe", "Glitter", "Crackling"):
+            light *= 0.018 + 3.1 * np.maximum(0, np.sin(phase + 73 * t)) ** 4
+        light *= np.clip(t * 55, 0, 1) * np.exp(-0.62 * age)
+        tail = (0.065 if jets else 0.023) * (1 + variation * rng.uniform(-0.4, 0.36))
+        yield simulation.Stroke(xyz, light, np.clip(age**1.6, 0, 1), width, tail, life)
+
+
 def trails(c, variation, turbulence, density, wind=0.0, fps=48):
     """Preserve each guide while shifting light from solid lines to sparks."""
     seconds = (c["duration"] - 1) / fps
+    if c["kind"] not in PROFILES:
+        paths = list(guided(c, variation, turbulence, wind, seconds))
+        return paths, generate(c, paths, density, turbulence, wind, seconds, variation)
     paths = list(
         simulation.animate(
             c["kind"],

@@ -4,10 +4,11 @@ from math import ceil, cos, exp, sqrt
 import numpy as np
 from numba import njit, prange, set_num_threads, get_num_threads
 
-set_num_threads(min(6, get_num_threads()))
 from openpyro import smoke
 from openpyro.simulation import stream
 from openpyro.transport import wind_field
+
+set_num_threads(min(6, get_num_threads()))
 
 # Smooth, periodic, three-dimensional value noise. No frame-order-dependent state.
 NOISE = np.pad(
@@ -47,7 +48,7 @@ def deposits(c, paths, up, lead, fps):
     cx, cy, cz = c["x"], c["y"], c["z"]
     begin = (c["start"] - 1) / fps
     span = (c["duration"] - 1) / fps
-    for i in range(10):
+    for i in range(10 if lead else 0):
         q = i / 10
         px, py, pz = up[round(q * 64)]
         yield (
@@ -79,7 +80,7 @@ def deposits(c, paths, up, lead, fps):
             0.105,
         )
     # Thin expanding shell with a hollow core and irregular lobes.
-    for i in range(8):
+    for i in range(8 if lead else 0):
         angle = 2.39996 * i + rng.uniform(-0.45, 0.45)
         z = rng.uniform(-0.74, 0.78)
         r = np.sqrt(1 - z * z)
@@ -117,7 +118,9 @@ def deposits(c, paths, up, lead, fps):
 
 
 @njit(cache=True, parallel=True)
-def density(events, t, wind, drift, turb, remaining, strength, tex, offsets):
+def density(
+    events, t, wind, drift, turb, remaining, strength, tex, offsets, front=FRONT
+):
     rho = np.zeros((NY, NZ, NX), np.float32)
     for event, q in enumerate(events):
         age = t - q[0]
@@ -156,7 +159,7 @@ def density(events, t, wind, drift, turb, remaining, strength, tex, offsets):
             * (r0 / radius_base) ** 1.91
             * strength
         )
-        x, y, z = (x - LEFT) * S, (y - FRONT) * S, z * S
+        x, y, z = (x - LEFT) * S, (y - front) * S, z * S
         radius = 1.8 * r * S
         for j in range(max(0, int(y - radius)), min(NY, ceil(y + radius))):
             for k in range(max(0, int(z - radius)), min(NZ, ceil(z + radius))):
@@ -173,7 +176,7 @@ def density(events, t, wind, drift, turb, remaining, strength, tex, offsets):
                     continue
                 x = i / S - t * (drift * 0.62 + wind * (0.74 + 0.035 * k / S))
                 z = k / S - 0.27 * t
-                y = j / S - 0.13 * t
+                y = (front - FRONT) + j / S - 0.13 * t
                 w = noise(tex, x * 0.78, y * 0.73, z * 0.69 + t * 0.16)
                 a = noise(
                     tex, x * 1.75 + w * turb, y * 0.5 - t * 0.11, z * 1.9 + 0.9 * w
@@ -186,7 +189,9 @@ def density(events, t, wind, drift, turb, remaining, strength, tex, offsets):
 
 
 @njit(cache=True, parallel=True)
-def integrate(rho, lighting, eye, axis, f, ambient):
+def integrate(
+    rho, lighting, eye, axis, f, ambient, front=FRONT, flying=False, tex=None, t=0.0
+):
     red, green, blue = lighting
     # Trace to each light through the same extinction field, then integrate
     # single scattering along the view ray. Keep partial depth for spark occlusion.
@@ -199,25 +204,48 @@ def integrate(rho, lighting, eye, axis, f, ambient):
             dx = axis[2, 0] + axis[0, 0] * sx + axis[1, 0] * sy
             dy = axis[2, 1] + axis[0, 1] * sx + axis[1, 1] * sy
             dz = axis[2, 2] + axis[0, 2] * sx + axis[1, 2] * sy
+            step = 0.39 * (sqrt(1 + sx * sx + sy * sy) if flying else 1 / dy)
             trans = 1.0
             for h in range(SLICES):
-                y = FRONT + (h + 0.5) * 0.39
-                depth = (y - eye[1]) / dy
+                # With a banked camera even a forward-facing ray can be
+                # parallel to world Y. Use camera depth for the flight pass.
+                depth = (h + 0.5) * 0.39
+                if not flying:
+                    depth = (front + depth - eye[1]) / dy
+                y = eye[1] + dy * depth
                 x = eye[0] + dx * depth
                 z = eye[2] + dz * depth
-                gx, gy, gz = (x - LEFT) * S, (y - FRONT) * S, z * S
+                gx, gy, gz = (x - LEFT) * S, (y - front) * S, z * S
                 through[h + 1, v, u] = trans
-                if depth <= 0 or not (0 < gx < NX - 1 and 0 < gz < NZ - 1):
+                if depth <= 0 or not (
+                    0 < gx < NX - 1 and 0 < gy < NY - 1 and 0 < gz < NZ - 1
+                ):
                     continue
                 d = sample(rho, gx, gy, gz)
                 if d < 0.0004:
                     continue
+                if flying and tex is not None:
+                    # Advected sub-voxel turbulence becomes visible inside
+                    # the cloud, where each density cell covers many pixels.
+                    q = noise(
+                        tex,
+                        4.5 * (x - 0.32 * t),
+                        3.8 * (y - 0.13 * t),
+                        5.2 * (z - 0.27 * t),
+                    )
+                    vorticity = noise(
+                        tex,
+                        9.3 * (x - 0.32 * t) + q,
+                        8 * (y - 0.13 * t),
+                        10.8 * (z - 0.27 * t) + q,
+                    )
+                    d *= max(0.06, min(2.8, 0.92 + 0.67 * q + 0.38 * vorticity))
                 kx, ky, kz = gx * 0.5, gy * 0.5, gz * 0.5
                 shade = 1 / (1 + 2.4 * d)
                 r = sample(red, kx, ky, kz) + ambient * 0.64 * shade
                 g = sample(green, kx, ky, kz) + ambient * 0.79 * shade
                 b = sample(blue, kx, ky, kz) + ambient * shade
-                a = 1 - exp(-d * 0.39 / dy)
+                a = 1 - exp(-d * step)
                 radiance[v, u, 0] += trans * a * r
                 radiance[v, u, 1] += trans * a * g
                 radiance[v, u, 2] += trans * a * b
@@ -227,7 +255,7 @@ def integrate(rho, lighting, eye, axis, f, ambient):
 
 
 @njit(cache=True, parallel=True)
-def illuminate(rho, sources, eye):
+def illuminate(rho, sources, eye, front=FRONT):
     # Compute light transport at half the density resolution. A point light
     # only touches voxels in its support and empty space needs no shading.
     red = np.zeros((NY // 2 + 1, NZ // 2 + 1, NX // 2 + 1), np.float32)
@@ -237,7 +265,7 @@ def illuminate(rho, sources, eye):
         for source in range(len(sources)):
             src = sources[source]
             dx = (src[0] - LEFT) * S
-            dy = (src[1] - FRONT) * S - j * 2.0
+            dy = (src[1] - front) * S - j * 2.0
             dz = src[2] * S
             reach = src[6] * S * S - dy * dy
             if reach <= 0:
@@ -273,7 +301,7 @@ def illuminate(rho, sources, eye):
                     )
                     # Henyey-Greenstein phase, relative to isotropic scattering.
                     vx = LEFT + i * 2 / S - eye[0]
-                    vy = FRONT + j * 2 / S - eye[1]
+                    vy = front + j * 2 / S - eye[1]
                     vz = k * 2 / S - eye[2]
                     cosine = (ox * vx + dy * vy + oz * vz) / (
                         S * sqrt(dd * (vx * vx + vy * vy + vz * vz) + 1e-8)
@@ -322,9 +350,14 @@ def roll(events, t, p):
     return delta
 
 
-def medium(events, t, lights, cam, p):
+def medium(events, t, lights, cam, p, *, flying=False):
     if not p["smoke"] or not p["smoke_density"]:
         return np.zeros((H, W, 3), "f"), np.ones((SLICES + 1, H, W), "f")
+    # Translate by whole lighting cells so stationary clouds keep their shape.
+    front = np.floor((cam[0][1] - 0.5) * S / 2) * 2 / S if flying else FRONT
+    if flying:
+        live = (events[:, 0] <= t) & (events[:, 0] >= t - p["afterglow"])
+        events = events[live & (events[:, 2] > front - 9)]
     grid = density(
         events,
         t,
@@ -335,6 +368,12 @@ def medium(events, t, lights, cam, p):
         p["smoke_density"] * (0.69 + 0.27 * p["humidity"]),
         NOISE,
         roll(events, t, p),
+        front,
     )
-    lighting = illuminate(grid, np.array(lights, dtype="f").reshape(-1, 7), cam[0])
-    return integrate(grid, lighting, *cam, 0.059 + 0.09 * p["sky_glow"])
+    lighting = illuminate(
+        grid, np.array(lights, dtype="f").reshape(-1, 7), cam[0], front
+    )
+    ambient = 0.059 + 0.09 * p["sky_glow"]
+    return integrate(
+        grid, lighting, *cam, ambient * (0.19 if flying else 1), front, flying, NOISE, t
+    )
