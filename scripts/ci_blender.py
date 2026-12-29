@@ -12,6 +12,13 @@ from http.client import HTTPException
 from pathlib import Path
 
 
+# From download.blender.org, recorded in Actions run 52498326224.
+# Ubuntu hosted runners intermittently receive 403 on the checksum endpoint.
+PUBLISHER_HASHES = {
+    "blender-4.5.17-linux-x64.tar.xz": "b7d09d1aa7c346fed1e56390e815dbf1589d47324734fbad9e2007fe75ca0b8d",
+    "blender-5.2.5-linux-x64.tar.xz": "6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204",
+}
+
 SOURCES = (
     "https://download.blender.org/release/",
     "https://mirrors.dotsrc.org/blender/release/",
@@ -72,7 +79,9 @@ def install(version, cache):
     dest = cache / version
     dest.mkdir(parents=True, exist_ok=True)
     file = dest / name
-    digest = fetch(version, "blender-" + version + ".sha256", archive=name)
+    digest = PUBLISHER_HASHES.get(name) or fetch(
+        version, "blender-" + version + ".sha256", archive=name
+    )
     if not file.exists() or checksum(file) != digest:
         fetch(version, name, file, digest)
     if system == "Darwin":
