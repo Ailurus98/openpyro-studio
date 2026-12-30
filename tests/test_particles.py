@@ -2,11 +2,21 @@
 
 from unittest import TestCase
 
+import numpy as np
+
 from openpyro import model, particles
 from openpyro.paths import strokes
 
 
 class MotionTests(TestCase):
+    def test_batch_brightness_matches_vertex_samples(self):
+        times = np.arange(65) / 64
+        for kind in particles.PRESETS:
+            with self.subTest(kind=kind):
+                expected = [particles.emission(kind, 7, t, 19)[0] for t in times]
+                gains = particles.emission_gain(kind, 7 * 37.89 + 19 * 0.73, times)
+                np.testing.assert_allclose(gains, expected, atol=1e-12)
+
     def test_motion_controls(self):
         kind = "Nishiki Kamuro"
         path = next(strokes(kind, 4))

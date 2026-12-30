@@ -1,0 +1,104 @@
+name: Package OpenPyro release
+on:
+  push:
+    branches: [main]
+    paths: ['docs/releases/v*.md']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: startsWith(github.event.head_commit.message, 'Release OpenPyro v')
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: version
+        run: |
+          python - <<'PY'
+          import os, re, tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path("openpyro/blender_manifest.toml").read_text())["version"]
+          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+          assert version == tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          assert Path(f"docs/releases/v{version}.md").is_file()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"tag=v{version}", file=out)
+          PY
+          test "$(git log -1 --format=%s)" = "Release OpenPyro ${{ steps.version.outputs.tag }}"
+      - run: |
+          python -m pip install . numpy numba opencv-python-headless psutil
+          python -m pip wheel . --no-deps -w dist
+          python scripts/ci_blender.py 4.5.17 "$RUNNER_TEMP/blender"
+      - name: Validate package and run integration tests
+        run: |
+          "$BLENDER_EXE" -b --command extension build --source-dir openpyro --output-dir dist
+          "$BLENDER_EXE" -b --command extension validate dist/openpyro_studio-*.zip
+          export OPENPYRO_PACKAGE=$(realpath dist/openpyro_studio-*.zip)
+          python -m unittest discover -s tests -v
+          "$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 -P tests/graphics_checks.py
+          "$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 -P examples/sky_run.py
+      - name: Compare fixed-seed Sky Run against the parent commit
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/baseline" HEAD^
+          python benchmarks/sky_physics.py dist/before --root "$RUNNER_TEMP/baseline"
+          python benchmarks/sky_physics.py dist/after
+          python - <<'PY'
+          import cv2, json
+          from pathlib import Path
+          before, after = Path("dist/before"), Path("dist/after")
+          a, b = [json.loads((folder / "stats.json").read_text()) for folder in (before, after)]
+          for key in ("frames", "resolution", "quality", "fps", "primary", "fragments", "jet_grains", "smoke"):
+              assert a[key] == b[key], key
+          changed = 0
+          for frame in a["frames"]:
+              x, y = [cv2.imread(str(folder / f"{frame}.png")) for folder in (before, after)]
+              delta = cv2.absdiff(x, y)
+              assert delta.max() <= 1 and delta.mean() < 0.0001, frame
+              changed += int((delta != 0).any(axis=2).sum())
+          result = dict(before=a, after=b, changed_pixels=changed)
+          Path("dist/benchmark.json").write_text(json.dumps(result, indent=2))
+          print(result)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          if-no-files-found: error
+          path: |
+            dist/*.zip
+            dist/*.whl
+            dist/*.opyro
+            dist/*.blend
+            dist/benchmark.json
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: Publish versioned assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          cd dist
+          sha256sum *.zip *.whl *.opyro *.blend benchmark.json > SHA256SUMS.txt
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "OpenPyro Fireworks Studio $TAG" --notes-file "../docs/releases/$TAG.md" \
+            *.zip *.whl *.opyro *.blend benchmark.json SHA256SUMS.txt

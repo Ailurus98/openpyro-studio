@@ -9,6 +9,16 @@ from openpyro import simulation, transport
 
 
 class TransportTests(TestCase):
+    def test_small_and_large_wind_batches_agree(self):
+        positions = np.random.default_rng(283).normal(size=(1031, 3))
+        times = np.linspace(0, 3, len(positions))
+        expected = transport.curl(positions, times)
+        for size in (1, 65, 1024):
+            np.testing.assert_allclose(
+                transport.curl(positions[:size], times[:size]), expected[:size], atol=1e-12
+            )
+        np.testing.assert_allclose(transport.curl(positions[0], 0), expected[0])
+
     def test_shell_scatter(self):
         def launch(variation):
             stars = simulation.animate("Dahlia", 231, variation=variation)
@@ -93,6 +103,16 @@ class TransportTests(TestCase):
 
 @skipUnless(find_spec("numba") and find_spec("cv2"), "Optional film dependencies")
 class FilmTests(TestCase):
+    def test_highlights_match_float32_response(self):
+        from examples import film
+
+        buf = np.random.default_rng(12).uniform(0, 24, (18, 23, 3)).astype("f")
+        buf[0, :3] = [[0, 0, 0], [0.1, 0.39, 0.1], [0.4, 0.3, 0.2]]
+        peak = buf.max(axis=2, keepdims=True)
+        gain = (peak - 0.39).clip(0) / (peak + 0.01) / (1 + peak / 12) ** 0.9
+        np.testing.assert_allclose(film.highlights(buf), buf * gain, rtol=3e-7)
+        np.testing.assert_array_equal(film.bloom(buf, 0, {}), np.zeros_like(buf))
+
     def test_highlight_rolloff(self):
         from examples import film
 

@@ -110,6 +110,31 @@ def grid(tex, t, seed, front, base, column, settings, n):
 
 
 @njit(cache=True, parallel=True)
+def occupied_cells(density):
+    """Mark 4³ blocks of cells touched by any nonzero interpolation corner."""
+    ny, nz, nx = density.shape
+    active = np.empty(((ny + 2) // 4, (nz + 2) // 4, (nx + 2) // 4), np.bool_)
+    for j in prange(active.shape[0]):
+        for k in range(active.shape[1]):
+            for i in range(active.shape[2]):
+                # Adjacent blocks share one sample plane, including at
+                # resolutions that end in a partial block.
+                hit = False
+                for y in range(4 * j, min(4 * j + 5, ny)):
+                    for z in range(4 * k, min(4 * k + 5, nz)):
+                        for x in range(4 * i, min(4 * i + 5, nx)):
+                            if density[y, z, x] != 0:
+                                hit = True
+                                break
+                        if hit:
+                            break
+                    if hit:
+                        break
+                active[j, k, i] = hit
+    return active
+
+
+@njit(cache=True, parallel=True)
 def volume(
     buf,
     emission,
@@ -132,6 +157,9 @@ def volume(
     # refracting air after the fuel stops, without touching unrelated pixels.
     ex, ey, ez = eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]
     extent = width * 1.65
+    density, thermal = data[0], data[1]
+    occupied = occupied_cells(density)
+    n = data.shape[1] - 1
     for j in prange(H):
         sy = (j + 0.5 - H / 2) / f
         for i in range(W):
@@ -176,14 +204,17 @@ def volume(
                 h = (ez + d * dz) / size
                 if h < front + 0.28 and h > base - 0.25:
                     x, y = (ex + d * dx) / width, (ey + d * dy) / width
-                    n = data.shape[1] - 1
                     a, b, c = n * (0.5 + x / 3.3), n * (0.5 + y / 3.3), 2 * n * h / 1.43
                     if not (0 <= a < n and 0 <= b < n and 0 <= c < 2 * n):
                         d += step
                         continue
-                    fill = sample(data[0], a, b, c)
+                    # Keep the same depth steps and jitter on empty rays.
+                    if not occupied[int(b) >> 2, int(c) >> 2, int(a) >> 2]:
+                        d += step
+                        continue
+                    fill = sample(density, a, b, c)
                     if fill > 0:
-                        heat = sample(data[1], a, b, c) / fill
+                        heat = sample(thermal, a, b, c) / fill
                         opacity = 1 - exp(-0.175 * fill * fuel)
                         # Scene-linear radiance. Hot islands drive yellow and
                         # white shoulders, cooler sheets stay thin and red.
@@ -193,6 +224,8 @@ def volume(
                         blue += power * (0.001 + 0.26 * heat**11)
                         through *= 1 - opacity
                 d += step
+            if red == 0:
+                continue
             attenuation = sample(
                 trans,
                 min(478.99, i * 0.25),
@@ -258,7 +291,8 @@ class Torch:
         u = (t - self.start) / self.span
         if not 0 <= u < 1.29:
             return
-        front, base, fuel, _ = self.state(t)
+        state = self.state(t)
+        front, base, fuel, _ = state
         data = (
             grid(
                 NOISE,
@@ -270,7 +304,7 @@ class Torch:
                 self.settings,
                 self.n,
             )
-            if fuel > 0
+            if fuel > 0 and base <= front + 0.36
             else np.zeros((2, 2, 2, 2), "f")
         )
         volume(
@@ -282,7 +316,7 @@ class Torch:
             c["width"],
             u,
             c["seed"] * 0.731,
-            tuple(self.state(t)),
+            tuple(state),
             c["kind"] == "Flame Column",
             NOISE,
             trans,

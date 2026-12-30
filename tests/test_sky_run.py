@@ -13,6 +13,19 @@ class SkyRunTests(TestCase):
     def setUp(self):
         self.show = sky_run.project()
 
+    @skipUnless(find_spec("numba") and find_spec("cv2"), "Optional film dependencies")
+    def test_empty_space_skipping(self):
+        from examples.film_fire import occupied_cells
+
+        # Partial blocks and shared corners must cover every trilinear cell.
+        grid = np.zeros((10, 19, 10), "f")
+        grid[4, 8, 4] = 1
+        grid[9, 18, 9] = 0.001
+        expected = np.zeros((3, 5, 3), bool)
+        expected[:2, 1:3, :2] = True
+        expected[-1, -1, -1] = True
+        np.testing.assert_array_equal(occupied_cells(grid), expected)
+
     def trails(self, kind):
         c = next(c for c in self.show["cues"] if c["kind"] == kind)
         args = [

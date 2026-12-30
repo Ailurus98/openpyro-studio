@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "openpyro_studio"
-version = "0.7.5"
+version = "0.8.0"
 name = "OpenPyro Fireworks Studio"
 tagline = "Design 3D fireworks shows, sync to music and render video"
 maintainer = "OpenPyro Fireworks Studio contributors"

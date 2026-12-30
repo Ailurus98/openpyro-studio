@@ -2,6 +2,8 @@
 
 from math import cos, exp, pi, sin, sqrt, tau
 
+import numpy as np
+
 # Name, number of strokes, trail persistence. The order also defines the showcase.
 PRESETS = {
     "Nishiki Kamuro": (320, 0.56),
@@ -184,15 +186,24 @@ def emission(name, i, t, seed, lifetime=1.0):
     if name in SHAPES + RINGS or name in ("Ghost Shell", "Ghost Ring", "Double Ghost"):
         life = 0.995
     fade = min(1, max(0, (min(1, life * lifetime) - t) * 7))
+    return emission_gain(name, phase, t), fade
+
+
+def emission_gain(name, phase, t):
+    """Evaluate brightness for one Blender vertex or a whole history."""
+    batch = isinstance(t, np.ndarray)
     gain = 1.0
     if name in GHOSTS:
         cycles = [1, 1, 2, 3, 4][GHOSTS.index(name)]
         offset = phase if name.startswith("Firefl") else 0
-        gain = 0.002 + 2.3 * max(0, cos(t * tau * cycles * 1.58 + offset)) ** 2
+        angle = t * tau * cycles * 1.58 + offset
+        pulse = np.maximum(0, np.cos(angle)) if batch else max(0, cos(angle))
+        gain = 0.002 + 2.3 * pulse**2
     if name in CASCADES or name == "Crackle Cloud":
-        gain = 0.12 + 2.7 * abs(sin(phase + t * 57)) ** 6
+        wave = np.sin if batch else sin
+        gain = 0.12 + 2.7 * abs(wave(phase + t * 57)) ** 6
     if name in BREAKS:
-        gain *= 0.14 if t < 0.33 else 1.4
+        gain *= np.where(t < 0.33, 0.14, 1.4) if batch else (0.14 if t < 0.33 else 1.4)
     if name in SHAPES:
-        gain *= 0.15 + 2.4 * min(1, t * 2)
-    return gain, fade
+        gain *= 0.15 + 2.4 * (np.minimum(1, t * 2) if batch else min(1, t * 2))
+    return gain

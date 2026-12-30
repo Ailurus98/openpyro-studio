@@ -31,6 +31,15 @@ MODES = modes()
 def curl(pos, time):
     """Evaluate a divergence-free velocity at one or many world positions."""
     x, y, z = np.moveaxis(np.asarray(pos), -1, 0)
+    # Primary trajectories repeatedly evaluate small batches. Form all mode
+    # phases together there, but keep fragment clouds at O(N) scratch space.
+    if x.size <= 1024:
+        k, l, m, w, phase = MODES[:, :5].T
+        angles = x[..., None] * k + y[..., None] * l + z[..., None] * m
+        angles += np.asarray(time)[..., None] * w
+        angles += phase
+        np.sin(angles, out=angles)
+        return np.einsum("...m,mc->...c", angles, MODES[:, 5:])
     v = np.zeros_like(pos, dtype=float)
     for k, l, m, w, phase, a, b, c in MODES:
         s = np.sin(x * k + y * l + z * m + w * time + phase)
@@ -116,6 +125,8 @@ def solve(
         split = np.asarray(split)
         impulse = np.asarray(impulse)
     wakes = np.zeros((13**3, 3))
+    cell_stride = np.array([169, 13, 1])
+    decay = 0.93 ** (128 * dt)
     # Bound the normalized coupling on tiny or very long artistic cues.
     scale = min(0.95, seconds / max(size, 0.5))
     for i in range(steps):
@@ -125,8 +136,11 @@ def solve(
                 wind_field(pos * size + center, epoch + seconds * t, wind, turbulence)
                 * scale
             )
-        indices = np.clip(np.floor(4 * pos + 6.5).astype(int), 0, 12)
-        cells = indices @ np.array([169, 13, 1])
+        # Negative coordinates are clamped to zero, so truncation and
+        # floor select the same cell after clipping.
+        indices = (4 * pos + 6.5).astype(int)
+        np.clip(indices, 0, 12, out=indices)
+        cells = indices @ cell_stride
         local = air + wakes[cells]
         # Rising hot gas carries the slowest stars upward near the core.
         local[:, 2] += 0.15 * np.exp(-4 * (pos * pos).sum(1) - 2 * t)
@@ -152,15 +166,17 @@ def solve(
                 v[hit] += impulse[hit]
                 active[hit] -= pre
                 coefficient[hit] *= 1.55
+        half = g * (active * 0.5)
         before = v.copy()
-        v[:, 2] -= g * (active * 0.5)
+        v[:, 2] -= half
         moved = relax(v, local, coefficient / mass**0.72, active[:, None])
-        wakes *= 0.93 ** (128 * dt)
+        wakes *= decay
         np.add.at(wakes, cells, (v - moved) * mass * (t < end) * 0.065)
         np.clip(wakes, -0.29, 0.29, out=wakes)
-        moved[:, 2] -= g * (active * 0.5)
+        moved[:, 2] -= half
         pos += (before + moved) * (0.5 * active[:, None])
-        pos += np.clip(delay - i * dt, 0, dt)[:, None] * carrier
+        if carry and onset is not None:
+            pos += np.clip(delay - i * dt, 0, dt)[:, None] * carrier
         v = moved
         if (i + 1) % stride == 0:
             points[:, (i + 1) // stride] = pos

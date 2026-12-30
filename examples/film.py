@@ -380,16 +380,27 @@ def ascent(img, cam, b, t, trans):
     return positions[-1]
 
 
+@njit(cache=True, parallel=True)
+def highlights(buf):
+    # Most pixels are below the optical knee. Avoid splitting a full HDR
+    # frame into planes or evaluating the response for dark pixels.
+    bright = np.empty_like(buf)
+    for j in prange(buf.shape[0]):
+        for i in range(buf.shape[1]):
+            peak = max(buf[j, i, 0], buf[j, i, 1], buf[j, i, 2])
+            gain = np.float32(0)
+            if peak > np.float32(0.39):
+                gain = (peak - np.float32(0.39)) / (peak + np.float32(0.01))
+                gain /= (np.float32(1) + peak / np.float32(12)) ** np.float32(0.9)
+            for c in range(3):
+                bright[j, i, c] = buf[j, i, c] * gain
+    return bright
+
+
 def bloom(buf, amount, p):
-    # Only highlights above the knee feed the optical PSF.
-    r, g, b = cv.split(buf)
-    peak = cv.max(cv.max(r, g), b)
-    bright = (
-        buf
-        * (((peak - 0.39).clip(0) / (peak + 0.01)).clip(0, 1) / (1 + peak / 12) ** 0.9)[
-            :, :, None
-        ]
-    )
+    if not amount:
+        return np.zeros_like(buf)
+    bright = highlights(buf)
     out = np.zeros_like(buf)
     photo = p["view_mode"] == "Photographic"
     for i, gain in enumerate((1.62, 0.96, 0.54, 0.29, 0.13)):
@@ -431,7 +442,7 @@ def develop(buf, exposure, latitude, saturation, grain, noise):
             for c in range(3):
                 val = max(0.0, buf[j, i, c] * power)
                 # Blend toward a common RGB scale to preserve bright shell hues.
-                v = shoulder(val, knee)
+                v = top if val == peak else shoulder(val, knee)
                 v += chroma * (top * val / max(peak, 1e-8) - v)
                 v += white * (top - v)
                 v = math.sqrt(min(1.0, v))

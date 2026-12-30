@@ -327,6 +327,8 @@ def guided(c, variation, turbulence, wind, seconds):
             steps=cfg["steps"],
             carry=not jets,
         )
+    noise_time = np.linspace(0, 1, 19)
+    ignition = np.clip(t * 55, 0, 1)
     for i, guide in enumerate(guides):
         rng = simulation.stream(seed, 33000 + i)
         phase = rng.uniform(0, np.pi * 2)
@@ -383,9 +385,7 @@ def guided(c, variation, turbulence, wind, seconds):
         if fan:
             gain *= 3.5 if i % 13 == 0 else 0.17
         light = gain * np.clip((1 - age) * 4, 0, 1) ** 1.55
-        noise = np.interp(
-            t, np.linspace(0, 1, 19), [rng.uniform(-1, 1) for _ in range(19)]
-        )
+        noise = np.interp(t, noise_time, [rng.uniform(-1, 1) for _ in range(19)])
         light *= 1 + variation * cfg["burn_spread"] * noise
         if split:
             # Preserve a single visible carrier until the branches separate.
@@ -397,10 +397,10 @@ def guided(c, variation, turbulence, wind, seconds):
             if not lead:
                 light *= np.clip((t - separation[i]) * 64, 0, 1)
         elif kind in particles.PRESETS:
-            light *= np.array([particles.emission(kind, i, v, seed)[0] for v in t])
+            light *= particles.emission_gain(kind, i * 37.89 + seed * 0.73, t)
         if kind in ("Strobe", "Glitter", "Crackling"):
             light *= 0.018 + 3.1 * np.maximum(0, noise + 0.15) ** 2
-        light *= np.clip(t * 55, 0, 1) * np.exp(-0.62 * age)
+        light *= ignition * np.exp(-0.62 * age)
         if ballistic or split:
             light *= np.clip((t - start) * seconds / cfg["ignition"], 0, 1)
         tail = (0.065 if jets else 0.023) * (1 + variation * rng.uniform(-0.4, 0.36))
@@ -439,6 +439,9 @@ def _trails(c, variation, turbulence, density, wind=0.0, fps=48):
     main = [p for p in paths if not p.birth]
     t = np.arange(65) / 64
     swept = np.asarray([p.points for p in main])
+    noise_time = np.linspace(0, 1, 23)
+    burn_spread = physics.options(c["kind"])["burn_spread"]
+    ignition = 1 - 0.88 * np.exp(-t * 19)
     result = []
     for index, p in enumerate(main):
         rng = simulation.stream(c["seed"], 120000 + index)
@@ -450,18 +453,12 @@ def _trails(c, variation, turbulence, density, wind=0.0, fps=48):
         # The integrator and combustion already share one activation time.
         a = t / life
         fade = np.clip((1 - a) / 0.16, 0, 1)
-        flicker = np.interp(t, np.linspace(0, 1, 23), [rng.random() for _ in range(23)])
-        modulation = (
-            1
-            + variation
-            * (flicker - 0.5)
-            * 3.4
-            * physics.options(c["kind"])["burn_spread"]
-        )
+        flicker = np.interp(t, noise_time, [rng.random() for _ in range(23)])
+        modulation = 1 + variation * (flicker - 0.5) * 3.4 * burn_spread
         light = np.array(p.energy) * np.maximum(0.0, modulation) * fade**1.3
         # Limit the combined light of overlapping spokes around ignition.
         light *= 0.68 + 0.86 * np.exp(-a * 4)
-        light *= 1 - 0.88 * np.exp(-t * 19)
+        light *= ignition
         heat = np.maximum(p.heat, np.clip((a - 0.09) / 0.88, 0, 1))
         tail = p.tail * (line * (0.63 + 1.46 * rng.random()))
         result.append(simulation.Stroke(swept[index], light, heat, p.width, tail, life))
@@ -495,12 +492,13 @@ def trails(c, variation, turbulence, density, wind=0.0, fps=48):
     time = np.linspace(0, 1, 65)
     rng = np.random.default_rng([c["seed"], 733])
     shifts = rng.uniform(-0.085, 0.085, len(paths)) * variation
-    result = []
-    for p, shift in zip(paths, shifts):
-        age = np.minimum(1, time / p.life)
-        mix = np.clip((age - onset - shift) / span, 0, 1)
-        heat = mix * mix * (3 - 2 * mix)
-        reserve = 1 - age**exponent
-        energy = np.asarray(p.energy) * (0.52 + 0.48 * reserve**0.45)
-        result.append(p._replace(heat=heat, energy=energy))
+    if not paths:
+        return paths, dust
+    life = np.array([p.life for p in paths])
+    age = np.minimum(1, time / life[:, None])
+    mix = np.clip((age - onset - shifts[:, None]) / span, 0, 1)
+    heat = mix * mix * (3 - 2 * mix)
+    reserve = 1 - age**exponent
+    energy = np.asarray([p.energy for p in paths]) * (0.52 + 0.48 * reserve**0.45)
+    result = [p._replace(heat=h, energy=e) for p, h, e in zip(paths, heat, energy)]
     return result, dust
