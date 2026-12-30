@@ -48,7 +48,7 @@ FANS = ("Gold Fan", "Silver Arches")
 CROWNS = ("Waterfall Shell", "Brocade Crown")
 
 
-def fan_paths(kind, rng):
+def fan_paths(kind, rng, samples=range(41)):
     # A coherent leading stroke surrounded by a widening spray of cinders.
     arches = kind == "Silver Arches"
     for arm in range(-4, 5):
@@ -60,7 +60,7 @@ def fan_paths(kind, rng):
             phase = rng.random() * 2 * pi
             speed = reach * (rng.uniform(0.77, 1) if index else 1)
             points = []
-            for j in range(41):
+            for j in samples:
                 t = j / 40
                 f = speed * t * (1.45 - 0.34 * t)
                 spread = scatter * t**1.4
@@ -76,7 +76,7 @@ def fan_paths(kind, rng):
             yield points
 
 
-def crown_paths(kind, rng):
+def crown_paths(kind, rng, samples=range(41)):
     lace = kind == "Brocade Crown"
     for i in range(156 if lace else 96):
         a = i * 2.39996 + rng.uniform(-0.08, 0.08)
@@ -84,7 +84,7 @@ def crown_paths(kind, rng):
         r = sqrt(1 - h * h) * rng.uniform(0.77, 1.05)
         fall = rng.uniform(0.55, 0.95) if lace else rng.uniform(0.84, 1.18)
         points = []
-        for j in range(41):
+        for j in samples:
             t = j / 40
             f = 1 - (1 - t) ** 1.85
             theta = a + 0.045 * t * sin(8 * t + a)
@@ -94,21 +94,28 @@ def crown_paths(kind, rng):
         yield points
 
 
-def strokes(kind, seed, gravity=1.0, drag=1.0):
+def strokes(kind, seed, gravity=1.0, drag=1.0, *, sample_index=None):
+    """Generate full guides or one requested sample per guide with identical RNG."""
+
+    def samples(count):
+        indices = range(count)
+        return indices if sample_index is None else (indices[sample_index],)
+
     rng = Random(seed)
     if kind in particles.PRESETS:
-        yield from particles.paths(kind, rng, gravity, drag)
+        yield from particles.paths(kind, rng, gravity, drag, samples(49))
         return
     if kind in FANS:
-        yield from fan_paths(kind, rng)
+        yield from fan_paths(kind, rng, samples(41))
         return
     if kind in CROWNS:
-        yield from crown_paths(kind, rng)
+        yield from crown_paths(kind, rng, samples(41))
         return
     if kind in IMPORTED:
         angle = rng.uniform(0, 2 * pi)
         ca, sa = cos(angle) / 15000, sin(angle) / 15000
         clip = motion_clip(kind)
+        indices = samples(33)
         for i, path in enumerate(clip):
             if kind == "Spider" and i % 9:
                 continue
@@ -117,7 +124,8 @@ def strokes(kind, seed, gravity=1.0, drag=1.0):
             if kind == "Kamuro":
                 yield [
                     (x * ca - y * sa, x * sa + y * ca, z / 15000 - 0.85 * (j / 32) ** 2)
-                    for j, (x, y, z) in enumerate(path)
+                    for j in indices
+                    for x, y, z in (path[j],)
                 ]
                 continue
             if kind == "Pistil":
@@ -130,12 +138,14 @@ def strokes(kind, seed, gravity=1.0, drag=1.0):
                         (x * sa + y * ca) * 15000 / norm * radius * j / 32,
                         z / norm * radius * j / 32,
                     )
-                    for j in range(33)
+                    for j in indices
                 ]
                 continue
-            yield [(x * ca - y * sa, x * sa + y * ca, z / 15000) for x, y, z in path]
+            selected = path if sample_index is None else (path[sample_index],)
+            yield [(x * ca - y * sa, x * sa + y * ca, z / 15000) for x, y, z in selected]
         return
     count = COUNTS[kind]
+    indices = samples(19)
     for i in range(count):
         a = 2 * pi * rng.random()
         h = rng.uniform(-1, 1)
@@ -161,7 +171,7 @@ def strokes(kind, seed, gravity=1.0, drag=1.0):
         branches = (-1, 1) if kind == "Crossette" else (0,)
         for branch in branches:
             points = []
-            for j in range(19):
+            for j in indices:
                 t = j / 18
                 f = speed * (1.55 * t - 0.55 * t * t)
                 split = branch * max(0, t - 0.62) * 0.65

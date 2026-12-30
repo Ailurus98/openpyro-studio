@@ -13,6 +13,39 @@ class SkyRunTests(TestCase):
     def setUp(self):
         self.show = sky_run.project()
 
+    @skipUnless(find_spec("numba"), "Optional film dependencies")
+    def test_scattering_and_light_support(self):
+        from examples import film_smoke as smoke
+
+        grid = np.zeros((10, 12, 14), "f")
+        grid[0, 0, 0] = 1
+        grid[4, 6, 8] = 0.0004
+        grid[-1, -1, -1] = 0.7
+        grid[1, 3, 9] = 0.0001
+        expected = np.zeros((5, 6, 7), bool)
+        expected[0, 0, 0] = expected[-1, -1, -1] = True
+        expected[1:3, 2:4, 3:5] = True
+        mask = smoke.scattering_cells(grid)
+        np.testing.assert_array_equal(mask, expected)
+        nodes = np.zeros_like(mask)
+        for i, j, k in np.argwhere(expected):
+            nodes[i:i + 2, j:j + 2, k:k + 2] = True
+        np.testing.assert_array_equal(smoke.lighting_nodes(mask), nodes)
+        np.testing.assert_array_equal(mask, expected)
+
+    @skipUnless(find_spec("numba") and find_spec("cv2"), "Optional film dependencies")
+    def test_reused_bloom_buffers(self):
+        from types import SimpleNamespace
+        from examples import film
+
+        rng = np.random.default_rng(85)
+        hdr = rng.random((67, 95, 3), dtype="f") * 8
+        buffers = SimpleNamespace(light=np.empty_like(hdr), scratch=np.empty_like(hdr))
+        expected = film.bloom(hdr, 0.22, self.show)
+        for amount in (0.22, 0, 0.22):
+            result = film.bloom(hdr, amount, self.show, buffers)
+            np.testing.assert_array_equal(result, expected if amount else np.zeros_like(hdr))
+
     @skipUnless(find_spec("numba") and find_spec("cv2"), "Optional film dependencies")
     def test_empty_space_skipping(self):
         from examples.film_fire import occupied_cells

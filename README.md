@@ -1,6 +1,6 @@
 # OpenPyro | 3D Fireworks Simulator & Show Designer for Blender
 
-**[Download the Blender extension](https://github.com/Ailurus98/openpyro-studio/releases/download/v8.0.1/openpyro_studio-8.0.1.zip)** · [Watch Sky Run with sound](https://raw.githubusercontent.com/Ailurus98/openpyro-studio/main/examples/Sky-Run-preview.mp4) · [Get the editable Harbor Lights show](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/Harbor-Lights.opyro)
+**[Download the Blender extension](https://github.com/Ailurus98/openpyro-studio/releases/download/v8.1.0/openpyro_studio-8.1.0.zip)** · [Watch Sky Run with sound](https://raw.githubusercontent.com/Ailurus98/openpyro-studio/main/examples/Sky-Run-preview.mp4) · [Get the editable Harbor Lights show](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/Harbor-Lights.opyro)
 
 OpenPyro is a free, open-source fireworks animation app that runs inside **Blender 4.5 or 5.2 LTS**. Choose from 51 effects, sync bursts to music and export a 3D fireworks show as an MP4. The Blender add-on runs offline.
 
@@ -10,7 +10,7 @@ OpenPyro is a free, open-source fireworks animation app that runs inside **Blend
 
 For a waterfront show with 57 editable cues, [watch Harbor Lights](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/OpenPyro-Fireworks-Trailer.mp4) or [open it in Blender](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/Harbor-Lights.blend).
 
-## Studio sidebar in 8.0.1
+## Studio sidebar in 8.1.0
 
 The sidebar has four tabs. A narrow sidebar shows the same choices in the **Studio** menu.
 
@@ -23,7 +23,7 @@ The sidebar has four tabs. A narrow sidebar shows the same choices in the **Stud
 
 ## Make your first fireworks show
 
-1. Download [openpyro_studio-8.0.1.zip](https://github.com/Ailurus98/openpyro-studio/releases/download/v8.0.1/openpyro_studio-8.0.1.zip) and leave it zipped.
+1. Download [openpyro_studio-8.1.0.zip](https://github.com/Ailurus98/openpyro-studio/releases/download/v8.1.0/openpyro_studio-8.1.0.zip) and leave it zipped.
 2. In Blender, go to **Edit → Preferences → Get Extensions**. Open the top-right menu, choose **Install from Disk** and select the ZIP.
 3. In the 3D Viewport press **N**, open **OpenPyro** and choose **Open show**. Select [Harbor-Lights.opyro](https://github.com/Ailurus98/openpyro-studio/releases/download/v0.7.5/Harbor-Lights.opyro).
 4. Jump to **frame 181**. Pick a cue, change its colors and click **Apply to cue**. Scrub to **207** to watch the embers fall.
@@ -41,13 +41,13 @@ Want to start with music? Download [Neon](https://github.com/Ailurus98/openpyro-
 | [Midnight Canopy](examples/Midnight%20Canopy.opyro) | Stage a concert finale with fans, arches and virtual flame columns. |
 | [Aurora](examples/Aurora.opyro) | Build a custom firework from layers, a curve or a 3D motion clip. |
 
-## What's new in v8.0.1
+## What's new in v8.1.0
 
-The trajectory solver now uses Rust when a compatible library is installed. NumPy remains available on every supported host. The new sidebar groups editing, camera controls and export by task. Sky Run includes an updated combustion study with denser falling embers.
+[Watch the 8.2-second preview](https://github.com/Ailurus98/openpyro-studio/releases/download/v8.1.0/OpenPyro-Sample.mp4). Rust now handles secondary ember motion and star brightness alongside the primary trajectory solver. The Blender add-on builds trail meshes in batches. The standalone film renderer reuses image buffers and skips empty smoke cells. NumPy remains the fallback on hosts without a compatible library.
 
 For source builds, run `python scripts/build_transport.py` with Rust 1.87 or later before starting Blender or building the ZIP. Set `OPENPYRO_TRANSPORT=numpy` before launch to use the reference solver. Run `python benchmarks/transport_compare.py` to compare four warmed builds per backend with the optional film dependencies installed.
 
-[Simulation settings](docs/physics.md) · [Rendering guide](docs/sky-run.md) · [Release notes and downloads](https://github.com/Ailurus98/openpyro-studio/releases/tag/v8.0.1)
+[Simulation settings](docs/physics.md) · [Rendering guide](docs/sky-run.md) · [Release notes and downloads](https://github.com/Ailurus98/openpyro-studio/releases/tag/v8.1.0)
 
 If OpenPyro helps you make a show, **star this repository** or [share your render and settings](https://github.com/Ailurus98/openpyro-studio/issues/new?title=Showcase%3A%20).
 
@@ -178,7 +178,7 @@ blender -b --factory-startup --python-exit-code 1 --python tests/graphics_checks
 blender -b --factory-startup --python-exit-code 1 --python tests/waterfront_checks.py
 blender -b --factory-startup --python-exit-code 1 --python benchmarks/profile.py
 blender -b --command extension build --source-dir openpyro --output-dir .
-blender -b --command extension validate openpyro_studio-8.0.1.zip
+blender -b --command extension validate openpyro_studio-8.1.0.zip
 ```
 
 Set `BLENDER_EXE` to run the live stdio integration test during unittest discovery. Set `OPENPYRO_PACKAGE` to the built extension ZIP to test installation and activation in a disposable Blender profile. The graphical smoke test is `tests/window_checks.py` and expects a fresh, windowed Blender process. The repository includes a two-LTS CI matrix for Windows, Linux and macOS.

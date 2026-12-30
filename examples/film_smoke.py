@@ -38,8 +38,15 @@ def sample(a, x, y, z):
 
 
 @njit(cache=True)
+def wrap(x):
+    # The advection coordinates are small. Subtracting an integer period
+    # avoids floating remainder in each of the three noise dimensions.
+    return min(94.99999999999999, x - 95.0 * np.floor(x / 95.0))
+
+
+@njit(cache=True)
 def noise(a, x, y, z):
-    return sample(a, x % 95, y % 95, z % 95)
+    return sample(a, wrap(x), wrap(y), wrap(z))
 
 
 def deposits(c, paths, up, lead, fps):
@@ -210,14 +217,39 @@ def density(
 
 
 @njit(cache=True, parallel=True)
+def scattering_cells(rho):
+    """Conservative occupancy for two density cells per lighting interval."""
+    ny, nz, nx = rho.shape
+    mask = np.zeros((ny // 2, nz // 2, nx // 2), np.bool_)
+    # Assign one Y plane per worker. Three sample planes bound two cells.
+    # Mark both neighboring cells when a nonzero sample sits on a boundary.
+    for j in prange(ny // 2):
+        for y in range(2 * j, min(2 * j + 3, ny)):
+            for z in range(nz):
+                k = z // 2
+                for x in range(nx):
+                    if rho[y, z, x] < 0.00039:
+                        continue
+                    i = x // 2
+                    mask[j, k, i] = True
+                    if x > 0 and x % 2 == 0:
+                        mask[j, k, i - 1] = True
+                    if z > 0 and z % 2 == 0:
+                        mask[j, k - 1, i] = True
+                        if x > 0 and x % 2 == 0:
+                            mask[j, k - 1, i - 1] = True
+    return mask
+
+
+@njit(cache=True, parallel=True)
 def integrate(
-    rho, lighting, eye, axis, f, ambient, front=FRONT, flying=False, tex=None, t=0.0
+    rho, lighting, eye, axis, f, ambient, front=FRONT, flying=False, tex=None, t=0.0, mask=None
 ):
     red, green, blue = lighting
     # Trace to each light through the same extinction field, then integrate
     # single scattering along the view ray. Keep partial depth for spark occlusion.
     radiance = np.zeros((H, W, 3), np.float32)
-    through = np.ones((SLICES + 1, H, W), np.float32)
+    through = np.empty((SLICES + 1, H, W), np.float32)
     for v in prange(H):
         for u in range(W):
             sx = (u * 4 + 2 - 960) / f
@@ -227,6 +259,7 @@ def integrate(
             dz = axis[2, 2] + axis[0, 2] * sx + axis[1, 2] * sy
             step = 0.39 * (sqrt(1 + sx * sx + sy * sy) if flying else 1 / dy)
             trans = 1.0
+            through[0, v, u] = 1.0
             for h in range(SLICES):
                 # With a banked camera even a forward-facing ray can be
                 # parallel to world Y. Use camera depth for the flight pass.
@@ -241,6 +274,8 @@ def integrate(
                 if depth <= 0 or not (
                     0 < gx < NX - 1 and 0 < gy < NY - 1 and 0 < gz < NZ - 1
                 ):
+                    continue
+                if mask is not None and not mask[int(gy) >> 1, int(gz) >> 1, int(gx) >> 1]:
                     continue
                 d = sample(rho, gx, gy, gz)
                 if d < 0.0004:
@@ -276,7 +311,7 @@ def integrate(
 
 
 @njit(cache=True, parallel=True)
-def illuminate(rho, sources, eye, front=FRONT):
+def illuminate(rho, sources, eye, front=FRONT, mask=None):
     # Compute light transport at half the density resolution. A point light
     # only touches voxels in its support and empty space needs no shading.
     red = np.zeros((NY // 2 + 1, NZ // 2 + 1, NX // 2 + 1), np.float32)
@@ -302,6 +337,8 @@ def illuminate(rho, sources, eye, front=FRONT):
                 for i in range(
                     max(0, int((dx - w) * 0.5)), min(NX // 2, ceil((dx + w) * 0.5))
                 ):
+                    if mask is not None and not mask[j, k, i]:
+                        continue
                     ox = dx - i * 2.0
                     dd = (ox * ox + dy * dy + oz * oz) / (S * S)
                     if dd >= src[6]:
@@ -374,8 +411,17 @@ def roll(events, t, p):
     return delta
 
 
+def lighting_nodes(mask):
+    """A scattering cell needs the eight light samples at its corners."""
+    nodes = mask.copy()
+    nodes[1:] |= mask[:-1]
+    nodes[:, 1:] |= nodes[:, :-1]
+    nodes[:, :, 1:] |= nodes[:, :, :-1]
+    return nodes
+
+
 def medium(events, t, lights, cam, p, *, flying=False):
-    if not p["smoke"] or not p["smoke_density"]:
+    if not p["smoke"] or not p["smoke_density"] or not len(events):
         return np.zeros((H, W, 3), "f"), np.ones((SLICES + 1, H, W), "f")
     # Translate by whole lighting cells so stationary clouds keep their shape.
     front = np.floor((cam[0][1] - 0.5) * S / 2) * 2 / S if flying else FRONT
@@ -398,10 +444,13 @@ def medium(events, t, lights, cam, p, *, flying=False):
         roll(events, t, p),
         front,
     )
+    mask = scattering_cells(grid)
+    if not mask.any():
+        return np.zeros((H, W, 3), "f"), np.ones((SLICES + 1, H, W), "f")
     lighting = illuminate(
-        grid, np.array(lights, dtype="f").reshape(-1, 7), cam[0], front
+        grid, np.array(lights, dtype="f").reshape(-1, 7), cam[0], front, lighting_nodes(mask)
     )
     ambient = 0.059 + 0.09 * p["sky_glow"]
     return integrate(
-        grid, lighting, *cam, ambient * (0.19 if flying else 1), front, flying, NOISE, t
+        grid, lighting, *cam, ambient * (0.19 if flying else 1), front, flying, NOISE, t, mask
     )

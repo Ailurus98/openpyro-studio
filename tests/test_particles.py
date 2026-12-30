@@ -1,6 +1,7 @@
 """Validate particle motion and compatibility with saved OpenPyro shows."""
 
 from unittest import TestCase
+from math import sin
 
 import numpy as np
 
@@ -9,6 +10,30 @@ from openpyro.paths import strokes
 
 
 class MotionTests(TestCase):
+    def test_sparse_guides_match_full_paths(self):
+        for kind in set(model.KINDS) - set(model.FLAMES):
+            with self.subTest(kind=kind):
+                paths = list(strokes(kind, 194, 0.77, 1.14))
+                for j in (2, 4, -1):
+                    sparse = strokes(kind, 194, 0.77, 1.14, sample_index=j)
+                    self.assertEqual(list(sparse), [[path[j]] for path in paths])
+
+    def test_preset_vertex_attributes(self):
+        for kind, (count, _) in particles.PRESETS.items():
+            with self.subTest(kind=kind):
+                ages, energy = particles.preset_attributes(kind, count, 49, 18, 0.94)
+                self.assertEqual(energy.shape, (count * 49,))
+                self.assertEqual(energy.dtype, np.float32)
+                for i in (0, 3, count - 1):
+                    expected = []
+                    for j in range(49):
+                        t = j / 48
+                        gain, fade = particles.emission(kind, i, t, 18, 0.94)
+                        light = (2.6 + 4 * (0.5 + 0.5 * sin(i * 117.1))) * (1 - 0.82 * t**3)
+                        expected.append(light * gain * fade * fade * (3 - 2 * fade))
+                    np.testing.assert_array_equal(ages.reshape(-1, 49)[i], (np.arange(49) / 48).astype("f"))
+                    np.testing.assert_allclose(energy.reshape(-1, 49)[i], expected, rtol=1e-6, atol=1e-8)
+
     def test_batch_brightness_matches_vertex_samples(self):
         times = np.arange(65) / 64
         for kind in particles.PRESETS:

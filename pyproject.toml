@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openpyro-studio-mcp"
-version = "8.0.1"
+version = "8.1.0"
 description = "Local MCP companion for the OpenPyro Fireworks Studio Blender extension"
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"

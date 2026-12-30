@@ -2,6 +2,7 @@
 
 import math
 import subprocess
+import threading
 
 import cv2 as cv
 import numpy as np
@@ -380,11 +381,37 @@ def ascent(img, cam, b, t, trans):
     return positions[-1]
 
 
+class FrameBuffers(threading.local):
+    """Private scratch per rendering thread. Only develop() results escape."""
+
+    def __init__(self):
+        self.sky = np.empty((H, W, 3), "f")
+        self.light = np.empty_like(self.sky)
+        self.scratch = np.empty_like(self.sky)
+        self.gray = np.empty((H, W), "f")
+
+    def composite(self, sky, through, haze):
+        cv.resize(through[-1], (W, H), dst=self.gray)
+        cv.resize(haze, (W, H), dst=self.scratch)
+        _composite(sky, self.gray, self.scratch)
+
+    def grain(self, seed):
+        return np.random.default_rng(seed).standard_normal(dtype="f", out=self.gray)
+
+
 @njit(cache=True, parallel=True)
-def highlights(buf):
+def _composite(sky, transmission, haze):
+    for j in prange(sky.shape[0]):
+        for i in range(sky.shape[1]):
+            for c in range(3):
+                sky[j, i, c] = sky[j, i, c] * transmission[j, i] + haze[j, i, c]
+
+
+@njit(cache=True, parallel=True)
+def highlights(buf, dst=None):
     # Most pixels are below the optical knee. Avoid splitting a full HDR
     # frame into planes or evaluating the response for dark pixels.
-    bright = np.empty_like(buf)
+    bright = np.empty_like(buf) if dst is None else dst
     for j in prange(buf.shape[0]):
         for i in range(buf.shape[1]):
             peak = max(buf[j, i, 0], buf[j, i, 1], buf[j, i, 2])
@@ -397,11 +424,15 @@ def highlights(buf):
     return bright
 
 
-def bloom(buf, amount, p):
+def bloom(buf, amount, p, buffers=None):
+    out = np.empty_like(buf) if buffers is None else buffers.light
+    out.fill(0)
     if not amount:
-        return np.zeros_like(buf)
-    bright = highlights(buf)
-    out = np.zeros_like(buf)
+        return out
+    # The first downsample consumes the highlights before the same memory
+    # becomes the resize destination for all five pyramid levels.
+    scratch = np.empty_like(buf) if buffers is None else buffers.scratch
+    bright = highlights(buf, scratch)
     photo = p["view_mode"] == "Photographic"
     for i, gain in enumerate((1.62, 0.96, 0.54, 0.29, 0.13)):
         bright = cv.pyrDown(bright)
@@ -414,9 +445,8 @@ def bloom(buf, amount, p):
             )
         if photo and i >= 2:
             spread[:, :, 0] *= 1 + p["halation"]
-        cv.addWeighted(
-            out, 1.0, cv.resize(spread, buf.shape[1::-1]), gain * amount, 0, out
-        )
+        cv.resize(spread, buf.shape[1::-1], dst=scratch)
+        cv.addWeighted(out, 1.0, scratch, gain * amount, 0, out)
     return out
 
 
@@ -461,6 +491,7 @@ def develop(buf, exposure, latitude, saturation, grain, noise):
 
 class Renderer:
     def __init__(self, p, camera=city.camera):
+        self.buffers = FrameBuffers()
         self.camera = camera
         self.p = p
         self.cues = [Burst(c, p) for c in p["cues"]]
@@ -520,8 +551,9 @@ class Renderer:
                     )
                     scattered.append((*pt, *(power * (b.ca + 0.16)), 8.0))
         haze, through = smoke.medium(self.events, t, lights + scattered, cam, p)
-        sky = city.scene(t, cam, p, lights)
-        light = np.zeros_like(sky)
+        sky = city.scene(t, cam, p, lights, dst=self.buffers.sky)
+        light = self.buffers.light
+        light.fill(0)
         atlas = np.zeros((city.BINS, W, 3), dtype="f")
         for b, age in lifts:
             ascent(light, cam, b, age, through)
@@ -574,18 +606,14 @@ class Renderer:
                 city.radiance(
                     atlas, cam, *b.center, 1.0, 0.94, 0.84, pulse * transmission * 0.065
                 )
-        scene = cv.add(
-            cv.multiply(
-                sky, cv.cvtColor(cv.resize(through[-1], (W, H)), cv.COLOR_GRAY2RGB)
-            ),
-            cv.resize(haze, (W, H)),
-        )
-        light = cv.GaussianBlur(light, (5, 5), 0.49)
+        scene = sky
+        self.buffers.composite(scene, through, haze)
+        light = cv.GaussianBlur(light, (5, 5), 0.49, dst=self.buffers.scratch)
         city.water(scene, cam, t, p["wind"], atlas=atlas)
         cv.add(scene, light, scene)
         city.pontoons(scene, cam, lights)
-        cv.add(scene, bloom(scene, p["glow"] * (1 if photo else 0.36), p), scene)
-        grain = np.random.default_rng(frame + 877).standard_normal((H, W), dtype="f")
+        cv.add(scene, bloom(scene, p["glow"] * (1 if photo else 0.36), p, self.buffers), scene)
+        grain = self.buffers.grain(frame + 877)
         return develop(
             scene,
             2.0 ** p["exposure"] * (p["iso"] / 400 if photo else 1),
@@ -648,7 +676,7 @@ def render(p, output, frame=None, camera=city.camera, end_frame=None):
     ]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
         for n in range(1, last + 1):
-            proc.stdin.write(demo.frame(n).tobytes())
+            proc.stdin.write(memoryview(demo.frame(n)).cast("B"))
             if not n % 24:
                 print(f"{n}/{last}", flush=True)
     if proc.returncode:

@@ -18,7 +18,7 @@ subprocess.run(
 )
 shutil.copy2(target / "release" / name, root / "openpyro" / name)
 subprocess.run(
-    [sys.executable, "-c", "from openpyro.native import solver; assert solver is not None"],
+    [sys.executable, "-c", "from openpyro import native; assert all((native.solver, native.grains, native.burn))"],
     cwd=root, check=True,
 )
 print(f"Loaded {name}")

@@ -113,7 +113,7 @@ LAMPS = (
 )
 
 
-def scene(t, cam, p, lights):
+def scene(t, cam, p, lights, dst=None):
     haze = optics.haze(p)
     sy, sx = np.mgrid[:360, :640].astype("f")
     low = np.clip((sy / 260), 0, 1)[:, :, None]
@@ -139,7 +139,7 @@ def scene(t, cam, p, lights):
         * np.clip(field[:, :, None] - 0.4, 0, 2)
         * (0.003 + 0.0013 * flash)
     )
-    img = cv.resize(sky, (W, H))
+    img = cv.resize(sky, (W, H), dst=dst)
     dots(
         img,
         project(STARS, cam),

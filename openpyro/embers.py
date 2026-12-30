@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import particles, physics, simulation, transport
+from . import native, particles, physics, simulation, transport
 from .paths import FANS, strokes
 from .transport import curl as curl  # noqa: PLC0414 - re-export for existing callers
 from .transport import mass_fraction, relax, wind_field
@@ -28,6 +28,7 @@ PROFILES = {
     "Nishiki Kamuro": (128, 0.31, 0.09),
 }
 KNOTS = 6
+_GRAIN_MASSES = mass_fraction((np.arange(1, KNOTS) - 0.5) / (KNOTS - 1))
 
 
 class Fragments(NamedTuple):
@@ -38,6 +39,59 @@ class Fragments(NamedTuple):
     duration: np.ndarray
     radius: np.ndarray
     tail: np.ndarray
+
+
+def mesh_buffers(paths, fragments, ascent=False):
+    """Pack the primary and detached curves directly into Blender's flat buffers."""
+    count = len(paths)
+    samples = len(paths[0].points) if count else 65
+    first = count * samples
+    grains = len(fragments.points) if fragments is not None else 0
+    total = first + grains * KNOTS
+    verts = np.empty((total, 3), dtype="f")
+    edges = np.empty((total - count - grains, 2), dtype=np.int32)
+    attrs = {
+        key: np.empty(total, dtype="f")
+        for key in ("spark_age", "spark_energy", "spark_heat", "spark_radius",
+                    "cooling", "release", "burn_span")
+    }
+
+    def connect(dst, start, curves, knots):
+        # Omit the last point of every curve as an edge origin.
+        starts = start + np.arange(curves, dtype=np.int32)[:, None] * knots
+        dst[:, 0].reshape(curves, knots - 1)[:] = starts + np.arange(knots - 1, dtype=np.int32)
+        np.add(dst[:, 0], 1, out=dst[:, 1])
+
+    split = first - count
+    if count:
+        verts[:first].reshape(count, samples, 3)[:] = [p.points for p in paths]
+        connect(edges[:split], 0, count, samples)
+        primary = {key: buf[:first].reshape(count, samples) for key, buf in attrs.items()}
+        gain = 3.9 if fragments is not None else (4.8 if ascent else 2.7)
+        # Narrow the primary when the fragments carry the residual light.
+        width = np.asarray([p.width for p in paths])[:, None]
+        heat = np.asarray([p.heat for p in paths])
+        primary["spark_age"][:] = np.arange(samples) / (samples - 1)
+        primary["spark_energy"][:] = gain * np.asarray([p.energy for p in paths])
+        primary["spark_heat"][:] = heat
+        primary["spark_radius"][:] = width * (0.52 if fragments is not None else 1) * (1 - 0.36 * heat)
+        primary["cooling"][:] = np.asarray([p.tail for p in paths])[:, None]
+        primary["release"].fill(0)
+        primary["burn_span"].fill(1)
+    if grains:
+        f = fragments
+        n = KNOTS
+        verts[first:] = f.points.reshape(-1, 3)
+        connect(edges[split:], first, grains, n)
+        child = {key: buf[first:].reshape(grains, n) for key, buf in attrs.items()}
+        child["release"][:] = f.release[:, None]
+        child["burn_span"][:] = f.duration[:, None]
+        child["cooling"][:] = f.tail[:, None]
+        child["spark_heat"][:] = f.heat
+        child["spark_age"][:] = f.release[:, None] + f.duration[:, None] * np.linspace(0, 1, n)
+        np.multiply(f.energy, 19.5, out=child["spark_energy"])
+        np.multiply(f.radius[:, None] * 0.80, 1 - 0.36 * f.heat, out=child["spark_radius"])
+    return verts, edges, attrs
 
 
 def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
@@ -133,6 +187,11 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
     drag = (21 + 38 * draw()) * (0.51 / radius) ** variation
 
     def flight(origin, velocity, drag, release, duration):
+        if native.grains is not None and KNOTS == 6 and 0 < len(origin) <= 2_000_000:
+            return native.fly(
+                origin, velocity, drag, release, duration, c, seconds, epoch,
+                wind, turbulence, scale, physics.options(), transport.MODES, _GRAIN_MASSES,
+            )
         pos = origin * c["size"] + np.array([c[x] for x in "xyz"])
         points = np.empty((len(origin), KNOTS, 3))
         points[:, 0] = origin
@@ -312,17 +371,11 @@ def guided(c, variation, turbulence, wind, seconds):
     fan = kind in FANS
     jets = fan or kind in ("Fountain", "Comet")
     seed = c["seed"]
-    guides = np.asarray(list(strokes(kind, seed, c["gravity"], c["drag"])))
     t = np.linspace(0, 1, 65)
-    points = np.arange(guides.shape[1])
     center = np.array([c[k] for k in "xyz"])
     cfg = physics.options(kind)
     epoch = (c["start"] - 1) * seconds / (c["duration"] - 1)
     split = kind in particles.BREAKS or kind == "Crossette"
-    if split:
-        tracks, separation, delays = branches(
-            c, guides, variation, turbulence, wind, seconds, cfg, epoch
-        )
     ballistic = (
         outline
         and kind != "Corkscrew"
@@ -339,6 +392,17 @@ def guided(c, variation, turbulence, wind, seconds):
         )
         or kind in particles.CASCADES
     )
+    # Ballistic cues only need a launch bearing. Cascades use an early
+    # sample before gravity bends the path. Split carriers use the endpoint.
+    sample = 2 if kind in particles.CASCADES else -1 if ballistic or split else None
+    guides = np.asarray(list(strokes(
+        kind, seed, c["gravity"], c["drag"], sample_index=sample,
+    )))
+    points = np.arange(guides.shape[1])
+    if split:
+        tracks, separation, delays = branches(
+            c, guides, variation, turbulence, wind, seconds, cfg, epoch
+        )
     if ballistic:
         rnd = np.random.default_rng([seed, 987])
         n = len(guides)
@@ -347,7 +411,6 @@ def guided(c, variation, turbulence, wind, seconds):
         cascade = kind in particles.CASCADES
         if cascade:
             # Recover initial launch bearings before the guide's gravity term.
-            target = guides[:, 2].copy()
             target /= np.maximum(1e-6, np.linalg.norm(target, axis=1, keepdims=True))
         angle = np.arctan2(target[:, 2], target[:, 0])
         sector = np.sin(3 * angle + seed) * variation

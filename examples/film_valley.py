@@ -74,6 +74,15 @@ def floor(eye, axes, f, lights, tex, t):
     return buf
 
 
+@njit(cache=True, parallel=True)
+def composite_ground(sky, ground):
+    for j in prange(sky.shape[0]):
+        for i in range(sky.shape[1]):
+            if ground[j, i, 0] > 0:
+                for c in range(3):
+                    sky[j, i, c] = ground[j, i, c]
+
+
 class Valley:
     def __init__(self):
         rng = np.random.default_rng(123)
@@ -107,15 +116,16 @@ class Valley:
             (0.58, 0.32, 0.12), (1.0, 0.72, 0.43), (x.size, 3)
         )
 
-    def scene(self, t, cam, lights):
+    def scene(self, t, cam, lights, buffers):
         _, axes, f = cam
         y, x = np.mgrid[:135, :240].astype("f")
         h = ((x - 120) * axes[0, 2] + (y - 67.5) * axes[1, 2]) * 8 / f + axes[2, 2]
         sky = np.array([0.00044, 0.00092, 0.0032], "f") + np.exp(-abs(h) * 6)[
             :, :, None
         ] * np.array([0.011, 0.018, 0.049], "f")
-        sky = cv.resize(sky.astype("f"), (W, H))
-        lamps = np.zeros_like(sky)
+        sky = cv.resize(sky.astype("f"), (W, H), dst=buffers.sky)
+        lamps = buffers.light
+        lamps.fill(0)
         dots(lamps, *project(self.stars, cam), self.colors)
         for i, ridge in enumerate(self.ridge):
             xy, d = project(ridge, cam)
@@ -131,7 +141,7 @@ class Valley:
             cv.fillPoly(lamps, [poly], (0, 0, 0))
         dots(lamps, *project(self.town, cam), self.lamps)
         plane = floor(*cam, np.asarray(lights, dtype="f").reshape(-1, 7), NOISE, t)
-        ground = cv.resize(plane, (W, H))
-        cv.copyTo(ground, cv.compare(ground[:, :, 0], 0, cv.CMP_GT), sky)
-        cv.add(sky, cv.GaussianBlur(lamps, (3, 3), 0.62), sky)
+        ground = cv.resize(plane, (W, H), dst=buffers.scratch)
+        composite_ground(sky, ground)
+        cv.add(sky, cv.GaussianBlur(lamps, (3, 3), 0.62, dst=buffers.scratch), sky)
         return sky

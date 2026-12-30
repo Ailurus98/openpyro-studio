@@ -473,61 +473,12 @@ def make_visual(scene, c, strip, effects):
 
 
 def timed_object(scene, c, strip, paths, width, phase, fragments=None):
-    verts, edges = [], []
-    data = {
-        k: []
-        for k in ("spark_age", "spark_energy", "spark_heat", "spark_radius", "cooling")
-    }
-    # A camera moving through the shell can resolve the tube diameter.
-    # Narrow the primary when the fragments carry the residual light.
-    gain = 4.8 if c["kind"] == "Ascent" else 2.7
-    if fragments is not None:
-        gain = 3.9
-    core_radius = 0.52 if fragments is not None else 1.0
-    for path in paths:
-        n = len(path.points)
-        origin = len(verts)
-        verts.extend(path.points)
-        edges.extend((i, i + 1) for i in range(origin, origin + n - 1))
-        data["spark_age"].extend(j / (n - 1) for j in range(n))
-        data["spark_energy"].extend(gain * v for v in path.energy)
-        data["spark_heat"].extend(path.heat)
-        data["spark_radius"].extend(
-            path.width * core_radius * (1 - 0.36 * np.asarray(path.heat))
-        )
-        data["cooling"].extend([path.tail] * n)
-    data["release"] = np.zeros(len(verts), dtype="f")
-    data["burn_span"] = np.ones(len(verts), dtype="f")
-    if fragments is not None:
-        f = fragments
-        n = embers.KNOTS
-        first = len(verts)
-        ids = np.arange(f.points.shape[0] * n, dtype=np.int32).reshape(-1, n) + first
-        child_edges = np.stack([ids[:, :-1], ids[:, 1:]], axis=-1).reshape(-1, 2)
-        verts = np.vstack((np.asarray(verts, dtype="f"), f.points.reshape(-1, 3)))
-        edges = np.vstack((np.asarray(edges, dtype=np.int32), child_edges))
-        attrs = {
-            "release": np.repeat(f.release, n),
-            "burn_span": np.repeat(f.duration, n),
-            "spark_age": f.release[:, None]
-            + f.duration[:, None] * np.linspace(0, 1, n),
-            "spark_energy": f.energy * 19.5,
-            "spark_heat": f.heat,
-            "spark_radius": f.radius[:, None] * 0.80 * (1 - 0.36 * f.heat),
-            "cooling": np.repeat(f.tail, n),
-        }
-        for name, values in attrs.items():
-            data[name] = np.concatenate(
-                (
-                    np.asarray(data[name], dtype="f"),
-                    np.asarray(values, dtype="f").ravel(),
-                )
-            )
+    verts, edges, data = embers.mesh_buffers(paths, fragments, c["kind"] == "Ascent")
     mesh = bpy.data.meshes.new(c["kind"])
     mesh.vertices.add(len(verts))
-    mesh.vertices.foreach_set("co", np.asarray(verts, dtype="f").ravel())
+    mesh.vertices.foreach_set("co", verts.ravel())
     mesh.edges.add(len(edges))
-    mesh.edges.foreach_set("vertices", np.asarray(edges, dtype=np.int32).ravel())
+    mesh.edges.foreach_set("vertices", edges.ravel())
     mesh.update()
     for name, values in data.items():
         mesh.attributes.new(name, "FLOAT", "POINT").data.foreach_set("value", values)
@@ -546,7 +497,7 @@ def timed_object(scene, c, strip, paths, width, phase, fragments=None):
     }
     for k, val in [
         # The object gate must stay open for the last detached curve.
-        ("Persistence", max(0.0, float(np.max(f.release + f.duration)) - 1)
+        ("Persistence", max(0.0, float(np.max(fragments.release + fragments.duration)) - 1)
          if fragments is not None and physics.options()["tail"] else 0.0),
         ("Width", width),
         ("Surface", mat),
@@ -769,6 +720,7 @@ def make_layer(scene, c, strip, layer=None):
         else strokes(c["kind"], c["seed"], c.get("gravity", 1), c.get("drag", 1))
     )
     preset = particles.PRESETS.get(c["kind"])
+    batch = preset is not None and layer is None
     wakes = []
     for i, path in enumerate(curves):
         if (
@@ -785,6 +737,8 @@ def make_layer(scene, c, strip, layer=None):
         origin = len(verts)
         verts.extend(path)
         edges.extend((origin + j, origin + j + 1) for j in range(len(path) - 1))
+        if batch:
+            continue
         for j in range(len(path)):
             t = j / (len(path) - 1)
             ages.append(t)
@@ -837,6 +791,10 @@ def make_layer(scene, c, strip, layer=None):
                 )
                 light *= gain
             energy.append(light * fade * fade * (3 - 2 * fade))
+    if batch:
+        ages, energy = particles.preset_attributes(
+            c["kind"], preset[0], len(verts) // preset[0], c["seed"], c.get("ember_life", 1)
+        )
     mesh = bpy.data.meshes.new(c["kind"])
     mesh.from_pydata(verts, edges, [])
     mesh.update()

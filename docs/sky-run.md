@@ -52,3 +52,20 @@ python benchmarks/sky_physics.py dist/candidate --compare dist/reference
 The comparison checks settings, particle counts, smoke deposits and every decoded pixel in 12 sampled frames. It exits with an error on a mismatch. Timing changes are informational. Negative percentages indicate less time or memory used.
 
 On one Windows run at 1920 × 1080, cache construction fell from 10.23 to 4.56 seconds, sampled rendering from 11.21 to 8.83 seconds and peak working set from 396.0 to 359.3 MiB. All 12 frames matched exactly. These measurements cover the standalone film renderer and do not predict full-film or Blender render times.
+
+### Python renderer and Blender mesh measurements
+
+This pass used the same native trajectory, ember and brightness functions on both sides. Three runs per build alternated the order of the two versions. Each process warmed frames 21 and 533 before measuring the same twelve 1920 × 1080 frames. The table shows Windows medians.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Sky Run cache construction | 1.349 s | 1.140 s |
+| Twelve frames, excluding PNG writes | 6.749 s | 5.117 s |
+| Four opening flame frames | 3.605 s | 2.953 s |
+| Eight remaining frames | 3.144 s | 2.156 s |
+| Process CPU time including PNG output | 46.36 s | 36.41 s |
+| Peak working set with compiled functions cached | 359.5 MiB | 362.4 MiB |
+
+All twelve frames matched pixel for pixel. Harbor Lights frames 5, 181 and 207 also matched, including a second visit to frame 181 after seeking. New Numba compilation can temporarily increase memory use. The same measurements do not establish a full-film encoding speedup.
+
+The film pass reuses HDR buffers per rendering thread, computes flame parameters by height and limits smoke shading to cells that can contribute to the image. Blender uses sparse guide sampling for ballistic motion and packs curve attributes into contiguous NumPy arrays. In Blender 5.2.5, the vertex coordinates, edges and spark attributes matched the earlier build for all 51 Designer effects.

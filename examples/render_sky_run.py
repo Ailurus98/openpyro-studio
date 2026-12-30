@@ -345,6 +345,7 @@ class Renderer:
             [e for b in self.shells + self.torches for e in b.events], dtype="f"
         )
         self.valley = Valley()
+        self.buffers = film.FrameBuffers()
 
     def frame(self, n):
         with physics.configure(**self.p.get("physics", {})):
@@ -368,12 +369,11 @@ class Renderer:
             lights.extend(lamps)
             ground.append(lamps[0])
         haze, trans = smoke.medium(self.events, t, lights, cam, p, flying=True)
-        sky = self.valley.scene(t, cam, ground)
-        cv.multiply(
-            sky, cv.cvtColor(cv.resize(trans[-1], (W, H)), cv.COLOR_GRAY2RGB), sky
-        )
-        cv.add(sky, cv.resize(haze, (W, H)), sky)
-        light = np.zeros_like(sky)
+        buffers = self.buffers
+        sky = self.valley.scene(t, cam, ground, buffers)
+        buffers.composite(sky, trans, haze)
+        light = buffers.light
+        light.fill(0)
         for b, age in active:
             b.draw(light, cam, prev, age, shutter, trans)
         if self.tail:
@@ -395,11 +395,11 @@ class Renderer:
                     )
         for a in self.torches:
             a.draw(sky, light, cam, prev, t, shutter, trans, project)
-        cv.add(sky, cv.GaussianBlur(light, (5, 5), 0.63), sky)
-        cv.add(sky, film.bloom(sky, p["glow"], p), sky)
+        cv.add(sky, cv.GaussianBlur(light, (5, 5), 0.63, dst=buffers.scratch), sky)
+        cv.add(sky, film.bloom(sky, p["glow"], p, buffers), sky)
         if self.last - n < 16:
             sky *= (self.last - n) / 16
-        noise = np.random.default_rng(n + 101).standard_normal((H, W), dtype="f")
+        noise = buffers.grain(n + 101)
         return film.develop(
             sky,
             2 ** p["exposure"],
@@ -458,7 +458,7 @@ def encode(renderer):
         ]
         with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
             for n in range(1, renderer.last + 1):
-                proc.stdin.write(renderer.frame(n).tobytes())
+                proc.stdin.write(memoryview(renderer.frame(n)).cast("B"))
                 if n % 30 == 0:
                     print(n, renderer.last, flush=True)
         if proc.returncode:

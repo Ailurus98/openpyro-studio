@@ -74,7 +74,7 @@ def outline(name, i, n, a):
     return r * x, r * z
 
 
-def paths(name, rng, gravity_scale=1.0, drag_scale=1.0):
+def paths(name, rng, gravity_scale=1.0, drag_scale=1.0, samples=range(49)):
     n, _ = PRESETS[name]
     for i in range(n):
         a = tau * i / n
@@ -133,24 +133,34 @@ def paths(name, rng, gravity_scale=1.0, drag_scale=1.0):
         phase = rng.uniform(0, tau)
         fall = gravity * gravity_scale * rng.uniform(0.88, 1.12)
         points = []
-        for j in range(49):
+        decay = exp(-drag)
+        if name in SWARMS:
+            amp, freq = [
+                (0.12, 28),
+                (0.084, 16),
+                (0.14, 32),
+                (0.17, 14),
+                (0.23, 8),
+            ][SWARMS.index(name)]
+        elif name in BREAKS:
+            groups = [8, 22, 5, 10, 15][BREAKS.index(name)]
+            direction = tau * (i % groups) / groups
+            split = [0.38, 0.53, 0.28, 0.47, 0.62][BREAKS.index(name)]
+            at_split = (1 - exp(-drag * split)) / (1 - decay)
+            arm = [0.36, 0.21, 0.51, 0.2, 0.16][BREAKS.index(name)]
+            ca, sa, depth = cos(direction), sin(direction), sin(3 * direction)
+        for j in samples:
             t = j / 48
             # Integrated linear drag. Gravity approaches terminal velocity.
-            travel = (1 - exp(-drag * t)) / (1 - exp(-drag))
-            drop = (drag * t + exp(-drag * t) - 1) / (drag + exp(-drag) - 1)
+            current = exp(-drag * t)
+            travel = (1 - current) / (1 - decay)
+            drop = (drag * t + current - 1) / (drag + decay - 1)
             u, v, w = (
                 x * travel * scale,
                 y * travel * scale,
                 z * travel * scale - fall * drop,
             )
             if name in SWARMS:
-                amp, freq = [
-                    (0.12, 28),
-                    (0.084, 16),
-                    (0.14, 32),
-                    (0.17, 14),
-                    (0.23, 8),
-                ][SWARMS.index(name)]
                 theta = phase + t * freq
                 u += amp * t * sin(theta)
                 v += amp * t * cos(theta)
@@ -161,19 +171,12 @@ def paths(name, rng, gravity_scale=1.0, drag_scale=1.0):
                 if name == "Corkscrew":
                     u, w = 0.28 * u + 0.62 * t, 0.28 * w + 1.2 * t
             elif name in BREAKS:
-                groups = [8, 22, 5, 10, 15][BREAKS.index(name)]
-                direction = tau * (i % groups) / groups
-                split = [0.38, 0.53, 0.28, 0.47, 0.62][BREAKS.index(name)]
                 sub = max(0, (t - split) / (1 - split))
-                reach = 0.72 * min(
-                    1, travel / ((1 - exp(-drag * split)) / (1 - exp(-drag)))
-                )
-                spread = (1 - (1 - sub) ** 2) * [0.36, 0.21, 0.51, 0.2, 0.16][
-                    BREAKS.index(name)
-                ]
-                u = reach * cos(direction) + x * spread
-                v = 0.25 * reach * sin(3 * direction) + y * spread
-                w = reach * sin(direction) + z * spread - fall * drop
+                reach = 0.72 * min(1, travel / at_split)
+                spread = (1 - (1 - sub) ** 2) * arm
+                u = reach * ca + x * spread
+                v = 0.25 * reach * depth + y * spread
+                w = reach * sa + z * spread - fall * drop
                 if name == "Bouquet":
                     w += 0.57 * travel
             points.append((u, v, w))
@@ -207,3 +210,18 @@ def emission_gain(name, phase, t):
     if name in SHAPES:
         gain *= 0.15 + 2.4 * (np.minimum(1, t * 2) if batch else min(1, t * 2))
     return gain
+
+
+def preset_attributes(name, count, samples, seed, lifetime):
+    """Blender point attributes in stroke-major order for the built-in presets."""
+    index = np.arange(count)[:, None]
+    time = np.arange(samples) / (samples - 1)
+    phase = index * 37.89 + seed * 0.73
+    life = 0.88 + 0.115 * np.sin(phase)
+    if name in SHAPES + RINGS or name in ("Ghost Shell", "Ghost Ring", "Double Ghost"):
+        life = 0.995
+    fade = np.clip((np.minimum(1, life * lifetime) - time) * 7, 0, 1)
+    light = (2.6 + 4 * (0.5 + 0.5 * np.sin(index * 117.1))) * (1 - 0.82 * time**3)
+    light *= emission_gain(name, phase, time)
+    energy = light * fade * fade * (3 - 2 * fade)
+    return np.tile(time.astype("f"), count), energy.astype("f").ravel()

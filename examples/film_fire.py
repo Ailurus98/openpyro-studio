@@ -32,23 +32,18 @@ def eddies(tex, x, y, z):
 
 
 @njit(cache=True)
-def field(tex, x, y, h, t, seed, front, base, column, settings):
+def field(tex, x, y, h, t, seed, front, base, settings, z, radius, shear):
     # Material rises through an accelerating core. Domain warp the coarser
     # octaves before sampling detail so the flame edge folds in on itself.
-    buoyancy, cooling, breakup, scale, gust = settings
-    speed = 2.3 * exp(-1.9 * h) + buoyancy * 0.83 * (1 - exp(-2.6 * h))
-    z = (h * (4.1 + 1.68 * h) - t * (6.4 + 0.81 * speed)) * scale + seed
+    buoyancy, cooling, breakup, _, gust = settings
     a = eddies(tex, x * 1.12 + seed, y * 1.17, z)
     b = eddies(tex, y * 1.34 - seed, z + 0.35 * a, x * 1.06)
     bend = (0.025 + 0.23 * h) * gust
     # Evolve two transverse shears independently instead of winding the
     # entire plume along a periodic helix.
-    x += bend * (a + 0.53 * eddies(tex, y * 2.8 + t, z * 1.7, seed))
+    x += bend * (a + 0.53 * shear)
     y += bend * (b + 0.49 * eddies(tex, z * 1.41, x * 2.9 - t, seed + 19))
     r = sqrt(x * x + y * y)
-    spread = (1 - exp(-h * 8)) * (1 - 0.72 * h)
-    radius = max(0.045, (0.135 + 0.79 * spread) * (0.77 if column else 1))
-    radius *= 1 + 0.20 * exp(-(((h - front + 0.12) / 0.18) ** 2))
     if r > radius + 0.68:
         return 0.0, 0.0
     v = z + 0.32 * a + 0.19 * b
@@ -93,17 +88,29 @@ def field(tex, x, y, h, t, seed, front, base, column, settings):
 def grid(tex, t, seed, front, base, column, settings, n):
     # Sample once per voxel instead of evaluating the field per pixel per step.
     data = np.zeros((2, n + 1, 2 * n + 1, n + 1), np.float32)
+    buoyancy, _, _, scale, _ = settings
+    heights = np.empty((2 * n, 2))
+    for k in range(1, 2 * n):
+        h = 1.43 * k / (2 * n)
+        speed = 2.3 * exp(-1.9 * h) + buoyancy * 0.83 * (1 - exp(-2.6 * h))
+        heights[k, 0] = (h * (4.1 + 1.68 * h) - t * (6.4 + 0.81 * speed)) * scale + seed
+        spread = (1 - exp(-h * 8)) * (1 - 0.72 * h)
+        radius = max(0.045, (0.135 + 0.79 * spread) * (0.77 if column else 1))
+        radius *= 1 + 0.20 * exp(-(((h - front + 0.12) / 0.18) ** 2))
+        heights[k, 1] = radius
     for j in prange(1, n):
         y = 3.3 * (j / n - 0.5)
         for k in range(1, 2 * n):
             h = 1.43 * k / (2 * n)
             if h > front + 0.28 or h < base - 0.25:
                 continue
+            z, radius = heights[k, 0], heights[k, 1]
+            shear = eddies(tex, y * 2.8 + t, z * 1.7, seed)
             for i in range(1, n):
                 x = 3.3 * (i / n - 0.5)
                 if x * x + y * y > (1.36 + 0.24 * h) ** 2:
                     continue
-                rho, heat = field(tex, x, y, h, t, seed, front, base, column, settings)
+                rho, heat = field(tex, x, y, h, t, seed, front, base, settings, z, radius, shear)
                 data[0, j, k, i] = rho
                 data[1, j, k, i] = heat * rho
     return data
@@ -160,6 +167,7 @@ def volume(
     density, thermal = data[0], data[1]
     occupied = occupied_cells(density)
     n = data.shape[1] - 1
+    max_noise = max(abs(tex.min()), abs(tex.max()))
     for j in prange(H):
         sy = (j + 0.5 - H / 2) / f
         for i in range(W):
@@ -189,16 +197,19 @@ def volume(
                     1, h * 2, (1.4 - h) * 2.8, (t + 0.06) * 6, (1.29 - t) * 4
                 )
                 amount = grad * min(5.0, 32 / mid)
-                u = int(i + 0.5 + amount * noise(tex, x * 6, seed, h * 23 - 19 * t))
-                v = int(j + 0.5 + amount * noise(tex, seed, x * 4, h * 16 - 15 * t))
-                if 0 <= u < W and 0 <= v < H:
-                    for k in range(3):
-                        emission[j, i, k] += buf[v, u, k] - buf[j, i, k]
+                # A displacement below half a pixel always samples itself.
+                if abs(amount) * max_noise >= 0.499999:
+                    u = int(i + 0.5 + amount * noise(tex, x * 6, seed, h * 23 - 19 * t))
+                    v = int(j + 0.5 + amount * noise(tex, seed, x * 4, h * 16 - 15 * t))
+                    if 0 <= u < W and 0 <= v < H:
+                        for k in range(3):
+                            emission[j, i, k] += buf[v, u, k] - buf[j, i, k]
             if fuel <= 0 or base > front + 0.36:
                 continue
             step = 0.030 * width
             # A fixed subpixel sequence breaks up the ray march bands.
-            d = lo + step * ((0.75487767 * i + 0.56984029 * j) % 1)
+            jitter = 0.75487767 * i + 0.56984029 * j
+            d = lo + step * (jitter - floor(jitter))
             red, green, blue, through = 0.0, 0.0, 0.0, 1.0
             while d < hi and through > 0.005:
                 h = (ez + d * dz) / size

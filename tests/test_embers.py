@@ -9,6 +9,31 @@ from openpyro import embers, model, simulation
 
 
 class EmberTests(TestCase):
+    def test_mesh_buffers_keep_tracks_disconnected(self):
+        paths, dust = embers.trails(model.cue("Peony", seed=42), 0.9, 0.6, 0.7)
+        for fragments in (None, dust):
+            verts, edges, attrs = embers.mesh_buffers(paths, fragments)
+            expected = [np.asarray(p.points, dtype="f") for p in paths]
+            if fragments is not None:
+                expected.extend(fragments.points)
+            np.testing.assert_array_equal(verts, np.vstack(expected))
+            ends = np.cumsum([len(curve) for curve in expected]) - 1
+            starts = np.delete(np.arange(len(verts)), ends)
+            np.testing.assert_array_equal(edges[:, 0], starts)
+            np.testing.assert_array_equal(edges[:, 1], starts + 1)
+            for values in attrs.values():
+                self.assertEqual(values.shape, (len(verts),))
+                self.assertTrue(values.flags.c_contiguous)
+                self.assertEqual(values.dtype, np.float32)
+            if fragments is not None:
+                offset = sum(len(p.points) for p in paths)
+                np.testing.assert_array_equal(
+                    attrs["release"][offset:], np.repeat(dust.release, embers.KNOTS)
+                )
+                np.testing.assert_array_equal(
+                    attrs["spark_energy"][offset:], (dust.energy * 19.5).ravel()
+                )
+
     def test_flow(self):
         positions = np.random.default_rng(1).normal(size=(60, 3))
         step = 1.0e-5

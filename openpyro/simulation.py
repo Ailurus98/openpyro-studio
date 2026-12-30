@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import physics, transport
+from . import native, physics, transport
 from .paths import strokes
 
 
@@ -85,16 +85,16 @@ def animate(
     lobe_phase = shell.random() * tau
     gap_height = shell.uniform(-0.75, 0.75)
     gap_radius = sqrt(1 - gap_height**2)
-    guides = list(strokes(kind, seed))
+    guides = list(strokes(kind, seed, sample_index=4))
     if kind == "Spider":
         guides = guides * 2 + guides[:5]
     if kind == "Willow":
         # Fill the gaps between the original bearings with a second tier.
-        guides += list(strokes(kind, seed + 1))[::2]
+        guides += list(strokes(kind, seed + 1, sample_index=4))[::2]
     velocities, drag_gains, falls, properties = [], [], [], []
     for i, guide in enumerate(guides):
         rng = stream(seed, i + 1)
-        x, y, z = guide[4]
+        x, y, z = guide[0]
         n = max(0.00001, sqrt(x * x + y * y + z * z))
         x, y, z = x / n, y / n, z / n
         if kind in ("Peony", "Chrysanthemum", "Dahlia", "Pistil", "Spider"):
@@ -231,6 +231,13 @@ def animate(
                 np.linspace(0, 1, knots),
                 [rng.random() for _ in range(knots)],
             )
+            if native.burn is not None:
+                energy, heat = native.radiance(
+                    fluct, rng, sputter, life, power, variation, stutter, fade,
+                    style.burn, onset, seconds, cfg["ignition"],
+                )
+                yield Stroke(pts, energy, heat, width, tail, life)
+                continue
         for step in range(65):
             t = step / 64
             a = t / life
