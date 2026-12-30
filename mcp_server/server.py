@@ -20,7 +20,7 @@ from .schema import (
     Collections,
 )
 
-app = MCPServer("OpenPyro Fireworks Studio", version="0.8.0")
+app = MCPServer("OpenPyro Fireworks Studio", version="8.0.1")
 
 
 class CueChanges(BaseModel):

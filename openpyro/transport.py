@@ -5,7 +5,7 @@ from random import Random
 
 import numpy as np
 
-from . import physics
+from . import native, physics
 
 
 def modes():
@@ -108,6 +108,10 @@ def solve(
     end = np.asarray(life)[:, None]
     if steps < 64 or steps % 64:
         raise ValueError("steps must be a multiple of 64")
+    # High sample counts opt into substepping on long cinematic strips.
+    # Preserve the authored cache resolution and bound work on long cues.
+    if steps >= 384:
+        steps = max(steps, min(1024, 64 * int(np.ceil(seconds * 120 / 64))))
     stride = steps // 64
     dt = 1 / steps
     if source is not None:
@@ -124,11 +128,17 @@ def solve(
     if split is not None:
         split = np.asarray(split)
         impulse = np.asarray(impulse)
+    # Bound the normalized coupling on tiny or very long artistic cues.
+    scale = min(0.95, seconds / max(size, 0.5))
+    if native.solver is not None and 0 < len(v) <= 100000 and steps <= 1024:
+        return native.integrate(
+            points, steps, pos, v, coefficient[:, 0], g, end[:, 0], delay,
+            split, impulse, center, size, seconds, epoch, wind, turbulence,
+            scale, carrier, physics.options(), MODES,
+        )
     wakes = np.zeros((13**3, 3))
     cell_stride = np.array([169, 13, 1])
     decay = 0.93 ** (128 * dt)
-    # Bound the normalized coupling on tiny or very long artistic cues.
-    scale = min(0.95, seconds / max(size, 0.5))
     for i in range(steps):
         t = (i + 0.5) * dt
         if i % (2 * stride) == 0:

@@ -1,10 +1,10 @@
-# Sky Run | Embers
+# Sky Run | Combustion
 
-Sky Run is a 22.87-second FPV flight at 1920 × 1080 and 30 fps. The 51 built-in effects appear once each. The flight and stereo effects are generated from the same cue positions and timeline.
+Sky Run is a 25.37-second FPV flight at 1920 × 1080 and 30 fps. The flight shows 50 effects. Smiley remains available in the editor. The flight and stereo effects are generated from the same cue positions and timeline.
 
 ## Open the scene
 
-Open `Sky-Run-Embers.blend` in Blender 4.5 or 5.2. Switch to the flight camera and press F12 for a Cycles still. Solid view shows the geometry and bounds. Volume emission, illuminated smoke and reflections need rendered shading.
+Open `Sky-Run-Combustion.blend` in Blender 4.5 or 5.2. Switch to the flight camera and press F12 for a Cycles still. Solid view shows the geometry and bounds. Volume emission, illuminated smoke and reflections need rendered shading.
 
 To edit the cues, use **Preferences → Get Extensions → Install from Disk** and choose the OpenPyro add-on ZIP. In the 3D Viewport, press **N** and open **OpenPyro**. The portable `.opyro` archive carries the cues, environment settings and audio. Keep the `.blend` for the custom flight camera, ground and keyframes. The soundtrack is a baked stereo mix. Regenerate it if you change the timing.
 
@@ -24,6 +24,7 @@ Use Blender's Python for the native scene and a separate Python environment for 
 blender -b --factory-startup --python-exit-code 1 -P examples/sky_run.py
 python -m pip install numpy numba opencv-python imageio-ffmpeg
 python examples/render_sky_run.py --frame 25 533 625
+python tests/combustion_studies.py
 python examples/render_sky_run.py --check
 python examples/render_sky_run.py
 ```
@@ -31,3 +32,23 @@ python examples/render_sky_run.py
 The film pass samples seeded trajectories directly. It integrates a procedural 3D emission and absorption field for the jets, uses depth-dependent transmission through a moving smoke grid and projects each fragment across the camera shutter. Local heat shimmer, the valley lights, ripple reflections and optical processing are specific to this renderer. The Blender scene uses native volume shaders, lamps, Geometry Nodes and Cycles, so its frames differ. Neither renderer requires a fluid bake.
 
 **Photographic** in the add-on enables the volumetric jets and timed fragments. **Detached embers** controls the fragment budget. **Designer** keeps a lighter flame mesh for interactive layout. Custom layers retain their original controls. Reopen a portable show to rebuild geometry created by an older version.
+
+
+## Inspecting combustion
+
+`Combustion-Studies.mp4` isolates a gold chrysanthemum, a willow and a red peony on black. The left view shows the full cue at normal speed. The middle view shows the opening quarter of the cue at quarter speed. The right view tracks a bright star at quarter speed starting 14% into the cue. Smoke and scenery are disabled for these studies.
+
+Sky Run uses 384 integration steps per cue. Long primary trajectories use additional substeps to maintain 120 Hz up to a limit of 1024 steps. The cache still stores 65 positions per primary. Fragments store six positions and can shed smaller grains at the third position. The willow uses up to 456 candidates per star within its 80,000 fragment limit.
+
+## Checking renderer optimizations
+
+Run the first command before editing the renderer and the second after editing. Use the same machine and Python environment for both.
+
+```sh
+python benchmarks/sky_physics.py dist/reference
+python benchmarks/sky_physics.py dist/candidate --compare dist/reference
+```
+
+The comparison checks settings, particle counts, smoke deposits and every decoded pixel in 12 sampled frames. It exits with an error on a mismatch. Timing changes are informational. Negative percentages indicate less time or memory used.
+
+On one Windows run at 1920 × 1080, cache construction fell from 10.23 to 4.56 seconds, sampled rendering from 11.21 to 8.83 seconds and peak working set from 396.0 to 359.3 MiB. All 12 frames matched exactly. These measurements cover the standalone film renderer and do not predict full-film or Blender render times.

@@ -13,7 +13,10 @@ import openpyro
 from openpyro import service, model, bridge, compat
 
 openpyro.register()
-tmp = tempfile.TemporaryDirectory()
+# Blender interprets braces in some Windows sandbox temp paths as templates.
+scratch = Path(__file__).resolve().parents[1] / "build"
+scratch.mkdir(exist_ok=True)
+tmp = tempfile.TemporaryDirectory(dir=scratch)
 os.environ["OPENPYRO_EXCHANGE"] = tmp.name
 assert bpy.ops.openpyro.action(op="create_project") == {"FINISHED"}
 assert bpy.ops.openpyro.action(op="add_visual_effect") == {"FINISHED"}

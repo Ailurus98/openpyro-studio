@@ -37,12 +37,37 @@ class SkyRunTests(TestCase):
     def test_flight(self):
         p = self.show
         self.assertEqual(p, sky_run.project())
-        self.assertCountEqual([c["kind"] for c in p["cues"]], model.KINDS)
-        self.assertEqual(max(c["start"] + c["duration"] - 1 for c in p["cues"]), 686)
+        self.assertCountEqual(
+            [c["kind"] for c in p["cues"]], set(model.KINDS) - {"Smiley"}
+        )
+        self.assertEqual(max(c["start"] + c["duration"] - 1 for c in p["cues"]), 761)
         for t in (0, 0.8, 17.3, 20.8, 22.8):
             _, axis, focal = sky_run.camera(t, p)
             np.testing.assert_allclose(axis @ axis.T, np.eye(3), atol=1e-12)
             self.assertGreater(focal, 600)
+
+    def test_willow_branches(self):
+        from openpyro import physics
+
+        with physics.configure(**self.show["physics"]):
+            _, dust = self.trails("Willow")
+        self.assertGreater(len(dust.release), 35000)
+        donors = {row.tobytes(): i for i, row in enumerate(dust.points[:, 2])}
+        branches = [
+            (k, donors[pt.tobytes()])
+            for k, pt in enumerate(dust.points[:, 0])
+            if pt.tobytes() in donors
+        ]
+        self.assertGreater(len(branches), 1000)
+        children, parents = np.asarray(branches).T
+        np.testing.assert_allclose(
+            dust.release[children],
+            dust.release[parents] + dust.duration[parents] * 2 / (embers.KNOTS - 1),
+            atol=2e-7,
+        )
+        self.assertTrue(np.all(dust.radius[children] < dust.radius[parents]))
+        self.assertTrue(np.all(dust.duration[children] < dust.duration[parents]))
+        self.assertTrue(np.all(dust.energy[children, 0] < dust.energy[parents, 2]))
 
     def test_flame_lifecycle(self):
         for kind in model.FLAMES:
@@ -79,7 +104,7 @@ class SkyRunTests(TestCase):
             )
 
     def test_guides_deteriorate_after_formation(self):
-        for kind in ("Pixel Heart", "Smiley", "Ring", "Butterfly"):
+        for kind in ("Pixel Heart", "Ring", "Butterfly"):
             paths, dust = self.trails(kind)
             motion = np.asarray([s.points for s in paths])
             self.assertGreater(motion[:, 31, 1].std(), motion[:, 10, 1].std())

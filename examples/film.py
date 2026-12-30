@@ -414,7 +414,9 @@ def bloom(buf, amount, p):
             )
         if photo and i >= 2:
             spread[:, :, 0] *= 1 + p["halation"]
-        cv.addWeighted(out, 1.0, cv.resize(spread, (W, H)), gain * amount, 0, out)
+        cv.addWeighted(
+            out, 1.0, cv.resize(spread, buf.shape[1::-1]), gain * amount, 0, out
+        )
     return out
 
 
@@ -431,9 +433,14 @@ def shoulder(value, knee):
 def develop(buf, exposure, latitude, saturation, grain, noise):
     result = np.empty(buf.shape, np.uint8)
     knee = 2.0 ** (latitude * 0.35 - 1.75)
-    for j in prange(H):
-        for i in range(W):
-            vig = 1 - 0.12 * ((i - 960) / 960) ** 2 - 0.096 * ((j - 540) / 540) ** 2
+    height, width = buf.shape[:2]
+    for j in prange(height):
+        for i in range(width):
+            vig = (
+                1
+                - 0.12 * ((2 * i - width) / width) ** 2
+                - 0.096 * ((2 * j - height) / height) ** 2
+            )
             power = exposure * vig
             peak = max(0.0, buf[j, i, 0], buf[j, i, 1], buf[j, i, 2]) * power
             top = shoulder(peak, knee)

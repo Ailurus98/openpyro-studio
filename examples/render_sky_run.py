@@ -101,32 +101,76 @@ def sparks(
                 g *= 1 - 0.76 * heat**2
                 b *= 1 - 0.93 * heat
             power *= 99
-            # Incandescent wake follows only the first few milliseconds.
-            # All older deposits move on their own ballistic trajectories.
-            wake = min(0.027, tail * (0.29 + 0.15 * width))
-            tx, ty, td = pixel(paths[i], max(0, u - wake), prev)
-            if td > 0.18:
-                blink = min(1.0, energy / (0.3 + width))
-                # Only the component along the projected motion is resolved
-                # during the shutter. Avoid a kink as the camera overtakes.
-                a, b0 = ox - x, oy - y
-                along = min(
-                    2.5,
-                    max(0, ((tx - ox) * a + (ty - oy) * b0) / (1 + a * a + b0 * b0)),
-                )
-                energy = 0.23 * power * blink**2 * min(1, along)
+            # Phase is tied to the star, never the render frame. A hot core
+            # and two uneven lobes share the shutter and the energy budget.
+            phase = 2.39996 * i + width
+            pulse = math.sin(phase + u * 97) + 0.45 * math.sin(173 * u - phase)
+            pale = 0.14 * max(0.0, math.cos(phase * 7.31)) ** 16
+            r = r * (1 + 0.065 * math.sin(phase)) + pale
+            g = g * (1 + 0.086 * math.cos(phase)) + pale
+            b = b * (1 - 0.07 * math.sin(phase)) + pale
+            envelope = min(0.34, tail * 6) * (1 - heat) * (0.8 + 0.13 * pulse)
+            for side in (-1, 1):
+                angle = phase + side * 1.87 + pulse
+                size = diameter * (0.64 + 0.17 * side * pulse)
+                ax, ay = size * math.cos(angle), size * math.sin(angle)
                 segment(
                     buf,
-                    ox + a * along,
-                    oy + b0 * along,
-                    ox,
-                    oy,
+                    ox + ax,
+                    oy + ay,
+                    x + ax,
+                    y + ay,
                     r,
-                    g * 0.72,
-                    b * 0.48,
-                    energy,
-                    diameter * 0.55,
+                    g * 0.81,
+                    b * 0.61,
+                    power * envelope * (0.5 + side * 0.15 * pulse),
+                    diameter,
                 )
+            power *= 1 - envelope
+            # Resolve only the young wake along the actual curved path.
+            # Gas deposited at each point fades independently of head motion.
+            wake = min(u, 0.046, tail * 0.78)
+            # Resolve the flame front separately from the detached grains.
+            # Projected length must stay proportional to the burning head
+            # even when a tracking camera flies beside a very fast star.
+            tx, ty, td = pixel(paths[i], u - wake, cam)
+            reach = diameter * (2.0 + 9.0 * min(1, tail * 17))
+            wake *= min(1.0, reach / max(0.01, math.hypot(tx - x, ty - y)))
+            last_x, last_y = x, y
+            for step in range(1, 7):
+                age = step / 6
+                q = u - age * wake
+                tx, ty, td = pixel(paths[i], q, cam)
+                if td <= 0.18:
+                    break
+                # Coherent lateral ripples grow as hot gas leaves the core.
+                dx, dy = tx - x, ty - y
+                shear = 0.14 * age * math.sin(phase + pulse + age * 9)
+                tx -= shear * dy
+                ty += shear * dx
+                length = math.hypot(tx - last_x, ty - last_y)
+                if length > 100:
+                    break
+                at = q * (paths.shape[1] - 1)
+                k = int(at)
+                glow = samples[i, k, 0] + (at - k) * (
+                    samples[i, k + 1, 0] - samples[i, k, 0]
+                )
+                amount = min(1, glow / (energy + 0.001))
+                amount *= (1.08 - age) ** 2 * (0.8 + 0.2 * math.sin(phase + 337 * q))
+                segment(
+                    buf,
+                    last_x,
+                    last_y,
+                    tx,
+                    ty,
+                    r,
+                    g * (1 - 0.43 * age),
+                    b * (1 - 0.81 * age),
+                    power * min(0.065, tail * 1.4) * length * amount,
+                    diameter * (1.12 - 0.75 * age),
+                )
+                last_x, last_y = tx, ty
         segment(buf, ox, oy, x, y, r, g, b, power, diameter)
         splat(buf, x, y, r * power * 0.13, g * power * 0.13, b * power * 0.13)
 
@@ -262,7 +306,19 @@ class Shell(film.Burst):
                 x, y = xy[0]
                 k = math.exp(-age * 42) * visible(trans, x, y, d[0])
                 radius = min(52, cam[2] * self.size * (0.024 + age * 0.24) / d[0])
-                flash_core(buf, x, y, radius, 63 * k)
+                flash_core(buf, x, y, radius, 56 * k)
+                # The second phase follows expanding lobes of actual stars.
+                cloud = (1 - math.exp(-age * 75)) * math.exp(-age * 26)
+                tips, depths = project(self.xyz[::11, int(64 * u)], cam)
+                for (sx, sy), depth in zip(tips, depths):
+                    if depth > 0.3:
+                        flash_core(
+                            buf,
+                            x + 0.46 * (sx - x),
+                            y + 0.46 * (sy - y),
+                            radius * 0.51,
+                            3.4 * cloud * visible(trans, sx, sy, depth),
+                        )
 
 
 class Renderer:

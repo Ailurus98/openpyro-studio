@@ -8,7 +8,33 @@ permissions:
   contents: read
 
 jobs:
+  transport:
+    if: startsWith(github.event.head_commit.message, 'Release OpenPyro v')
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install numpy
+      - run: python scripts/build_transport.py
+      - run: python -m unittest discover -s tests -p test_native.py -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transport-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            openpyro/openpyro_transport.dll
+            openpyro/libopenpyro_transport.so
+            openpyro/libopenpyro_transport.dylib
+
   build:
+    needs: transport
     if: startsWith(github.event.head_commit.message, 'Release OpenPyro v')
     runs-on: ubuntu-24.04
     outputs:
@@ -16,8 +42,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: transport-*
+          merge-multiple: true
+          path: openpyro
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -41,17 +71,16 @@ jobs:
           python scripts/ci_blender.py 4.5.17 "$RUNNER_TEMP/blender"
       - name: Validate package and run integration tests
         run: |
+          python -c "from openpyro.native import solver; assert solver is not None"
           "$BLENDER_EXE" -b --command extension build --source-dir openpyro --output-dir dist
           "$BLENDER_EXE" -b --command extension validate dist/openpyro_studio-*.zip
           export OPENPYRO_PACKAGE=$(realpath dist/openpyro_studio-*.zip)
           python -m unittest discover -s tests -v
           "$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 -P tests/graphics_checks.py
           "$BLENDER_EXE" -b --factory-startup -t 4 --python-exit-code 1 -P examples/sky_run.py
-      - name: Compare fixed-seed Sky Run against the previous version
+      - name: Compare the native and NumPy solvers on the same Sky Run show
         run: |
-          bump=$(git log -1 --format=%H -- openpyro/blender_manifest.toml)
-          git worktree add --detach "$RUNNER_TEMP/baseline" "$bump^"
-          python benchmarks/sky_physics.py dist/before --root "$RUNNER_TEMP/baseline"
+          OPENPYRO_TRANSPORT=numpy python benchmarks/sky_physics.py dist/before
           python benchmarks/sky_physics.py dist/after
           python - <<'PY'
           import cv2, json
@@ -66,7 +95,7 @@ jobs:
               delta = cv2.absdiff(x, y)
               assert delta.max() <= 1 and delta.mean() < 0.0001, frame
               changed += int((delta != 0).any(axis=2).sum())
-          result = dict(before=a, after=b, changed_pixels=changed)
+          result = dict(numpy=a, rust=b, changed_pixels=changed)
           Path("dist/benchmark.json").write_text(json.dumps(result, indent=2))
           print(result)
           PY

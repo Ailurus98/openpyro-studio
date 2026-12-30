@@ -49,7 +49,22 @@ def effect_defaults(u, context):
         u.end_color = u["last_end_color"]
 
 
+def reset_page(u, context):
+    u.cue_page = 0
+
+
 class StudioSettings(bpy.types.PropertyGroup):
+    section: EnumProperty(
+        name="Studio",
+        items=[
+            ("CUES", "Cues", "Browse, place and edit effects"),
+            ("SCENE", "Scene", "Stage, camera, atmosphere and lens"),
+            ("OUTPUT", "Output", "Render quality, previews and exports"),
+            ("SHOW", "Show", "Files, soundtrack, workspace and MCP"),
+        ],
+        options={"SKIP_SAVE"},
+    )
+    cue_page: IntProperty(default=0, min=0, options={"SKIP_SAVE"})
     width: FloatProperty(name="Width", default=0.85, min=0.05, max=12)
     stage_source: PointerProperty(name="Stage collection", type=bpy.types.Collection)
     show_camera: PointerProperty(
@@ -76,7 +91,7 @@ class StudioSettings(bpy.types.PropertyGroup):
     ember_life: FloatProperty(name="Ember lifetime", default=1, min=0.2, max=1.5)
     seed: IntProperty(name="Variation", default=1, min=0)
     group: StringProperty(name="Group", default="Main", maxlen=80)
-    search: StringProperty(name="Find cues", options={"TEXTEDIT_UPDATE"})
+    search: StringProperty(name="Find cues", update=reset_page, options={"TEXTEDIT_UPDATE"})
     camera: EnumProperty(name="Camera", items=choices(model.CAMERAS))
     environment: EnumProperty(name="Sky", items=choices(("Night", "Dusk", "Day")))
     smoke_density: FloatProperty(name="Smoke density", default=0.75, min=0, max=2)
@@ -132,6 +147,9 @@ class StudioAction(bpy.types.Operator):
         u, sc = context.window_manager.openpyro_ui, context.scene
         op = self.op
         try:
+            if op == "cue_page":
+                u.cue_page = max(0, int(self.uid))
+                return {"FINISHED"}
             if op == "stage_view":
                 if self.uid == "Camera" and u.show_camera:
                     if u.show_camera.name not in sc.objects:
@@ -275,6 +293,8 @@ class StudioAction(bpy.types.Operator):
             elif op == "configure_quality":
                 args["quality"] = u.quality
             result = service.execute(op, args)
+            if op == "create_project":
+                u.section, u.search, u.cue_page = "CUES", "", 0
             if op == "add_visual_effect":
                 sc.sequence_editor.active_strip = service.strips(sc)[
                     result["cues"][-1]["id"]
@@ -332,6 +352,9 @@ class StudioFile(bpy.types.Operator):
                     "load_project" if self.kind == "Project" else "import_audio",
                     {"filename": dest.name},
                 )
+                if self.kind == "Project":
+                    u = context.window_manager.openpyro_ui
+                    u.section, u.search, u.cue_page = "CUES", "", 0
             return {"FINISHED"}
         except Exception as e:
             self.report({"ERROR"}, str(e))
@@ -449,177 +472,218 @@ def create_workspace(context):
     bpy.app.timers.register(finish, first_interval=0.25)
 
 
-def button(layout, op, label, uid=""):
-    b = layout.operator("openpyro.action", text=label)
+def button(layout, op, label, uid="", *, icon="NONE", selected=False, enabled=True):
+    target = layout if enabled else layout.row(align=True)
+    if not enabled:
+        target.enabled = False
+    b = target.operator("openpyro.action", text=label, icon=icon, depress=selected)
     b.op, b.uid = op, uid
 
 
+def fold(layout, key, title, closed=True):
+    header, body = layout.panel("openpyro_" + key, default_closed=closed)
+    header.label(text=title)
+    return body
+
+
+def cue_browser(layout, u, project, times, active):
+    layout.prop(u, "search", text="", icon="VIEWZOOM", placeholder="Find effect or group")
+    query = u.search.strip().casefold()
+    entries = sorted(
+        (c for c in project["cues"] if c["id"] in times
+         and query in (c["kind"] + " " + c["group"]).casefold()),
+        key=lambda c: compat.start(times[c["id"]]),
+    )
+    if not entries:
+        layout.label(text="No matches" if query else "No cues yet", icon="INFO")
+        return
+    size = 4
+    last = (len(entries) - 1) // size
+    page = min(u.cue_page, last)
+    column = layout.column(align=True)
+    for cue in entries[page * size : (page + 1) * size]:
+        uid = cue["id"]
+        label = f"{compat.start(times[uid]):04d}  {cue['kind']} / {cue['group']}"
+        button(column, "select", label, uid, selected=uid == active,
+               icon="RADIOBUT_ON" if uid == active else "RADIOBUT_OFF")
+    if last:
+        row = layout.row(align=True)
+        button(row, "cue_page", "", str(page - 1), icon="TRIA_LEFT", enabled=page > 0)
+        counter = row.row()
+        counter.alignment = "CENTER"
+        counter.label(text=f"Page {page + 1} of {last + 1}")
+        button(row, "cue_page", "", str(page + 1), icon="TRIA_RIGHT", enabled=page < last)
+
+
+def draw_cues(layout, u, scene, project, narrow):
+    editor = scene.sequence_editor
+    times = service.strips(scene) if editor else {}
+    strip = editor.active_strip if editor else None
+    active = strip.get("openpyro_id") if strip else None
+    cue = next((c for c in project["cues"] if c["id"] == active), None)
+    browser = fold(layout, "list", f"Cue list ({len(project['cues'])})", False)
+    if browser is not None:
+        cue_browser(browser, u, project, times, active)
+    layout.label(text=f"Frame {scene.frame_current}", icon="TIME")
+    picker = layout.column() if narrow else layout.row(align=True)
+    picker.template_icon_view(u, "kind", show_labels=True, scale=2.5)
+    picker.prop(u, "kind", text="")
+    actions = layout.column() if narrow else layout.row(align=True)
+    button(actions, "add_visual_effect", "Add at playhead", icon="ADD")
+    button(actions, "modify_visual_effect", "Apply to cue", icon="CHECKMARK", enabled=bool(cue))
+    if cue:
+        layout.label(text=f"Selected: {cue['kind']} / {cue['group']}", icon="RESTRICT_SELECT_OFF")
+    else:
+        layout.label(text="Select a cue to edit", icon="INFO")
+    for key in ("duration", "track", "group"):
+        layout.prop(u, key)
+    if u.kind in model.FLAMES:
+        layout.prop(u, "pos", text="Base")
+        layout.prop(u, "size", text="Height")
+        layout.prop(u, "width")
+    else:
+        layout.prop(u, "pos")
+        layout.prop(u, "size")
+    layout.prop(u, "color")
+    layout.prop(u, "end_color")
+    motion = fold(layout, "motion", "Variation and motion")
+    if motion is not None:
+        motion.prop(u, "seed")
+        if u.kind in model.PRESETS or u.kind in simulation.PROFILES:
+            for key in model.MOTION:
+                motion.prop(u, key)
+    row = layout.column() if narrow else layout.row(align=True)
+    button(row, "audition", "Play cue", icon="PLAY", enabled=bool(cue))
+    button(row, "duplicate", "Duplicate", enabled=bool(cue))
+    row = layout.row(align=True)
+    button(row, "undo_operation", "Undo", icon="LOOP_BACK")
+    button(row, "redo_operation", "Redo", icon="LOOP_FORWARDS")
+    button(layout, "remove_visual_effect", "Remove cue", icon="TRASH", enabled=bool(cue))
+    group = fold(layout, "groups", "Groups and collections")
+    if group is not None:
+        button(group, "apply_group", "Apply colors to group", enabled=bool(cue))
+        button(group, "export_collection", "Save selection",
+               enabled=any(s.select for s in times.values()))
+        group.operator("openpyro.file", text="Place collection").kind = "Collection"
+
+
+def draw_scene(layout, u, project, narrow):
+    layout.prop(u, "camera")
+    button(layout, "configure_camera", "Apply camera")
+    if project["camera"] == "Stage View":
+        stage = fold(layout, "stage", "Stage View", False)
+        if stage is not None:
+            stage.prop(u, "stage_source")
+            button(stage, "stage_set", "Use collection", "custom", enabled=bool(u.stage_source))
+            button(stage, "stage_set", "Starter stage", "starter")
+            stage.prop(u, "show_camera")
+            grid = stage.grid_flow(columns=1 if narrow else 2, align=True)
+            for name in (*festival.VIEWS, "Camera"):
+                button(grid, "stage_view", name, name)
+    layout.prop(u, "view_mode", expand=not narrow)
+    layout.prop(u, "environment")
+    photo = u.view_mode == "Photographic"
+    motion = fold(layout, "air", "Motion and smoke", False)
+    if motion is not None:
+        for key in ("irregularity", "wind", "turbulence", "smoke"):
+            motion.prop(u, key)
+        smoke = motion.column()
+        smoke.enabled = u.smoke
+        for key in ("smoke_density", "smoke_drift", "afterglow"):
+            smoke.prop(u, key)
+        if photo:
+            motion.prop(u, "ember_density")
+    if photo:
+        sky = fold(layout, "sky", "Sky and distance")
+        if sky is not None:
+            for key in ("humidity", "aerosol", "sky_glow", "visibility", "cloud_cover"):
+                sky.prop(u, key)
+    lens = fold(layout, "lens", "Lens and exposure", False)
+    if lens is not None:
+        for key in ("exposure", "glow", "shutter"):
+            lens.prop(u, key)
+        if photo:
+            for key in ("lens_mm", "iso", "latitude", "highlight_color",
+                        "grain", "halation", "diffraction"):
+                lens.prop(u, key)
+    button(layout, "configure_environment", "Apply atmosphere and lens", icon="CHECKMARK")
+
+
+def draw_output(layout, u):
+    layout.prop(u, "quality")
+    button(layout, "configure_quality", "Apply quality")
+    layout.separator()
+    button(layout, "render_preview", "Render still", icon="RENDER_STILL")
+    button(layout, "export_video", "Export video", icon="RENDER_ANIMATION")
+    button(layout, "present", "Present in camera view", icon="CAMERA_DATA")
+    layout.separator()
+    button(layout, "export_storyboard", "Export storyboard")
+    button(layout, "export_cue_sheet", "Export cue sheet")
+    button(layout, "exchange", "Open exchange folder", icon="FILE_FOLDER")
+
+
+def draw_show(layout, u, project):
+    if project:
+        button(layout, "save_project", "Save archive", icon="FILE_TICK")
+        button(layout, "workspace", "Open studio workspace")
+        music = fold(layout, "music", "Soundtrack", False)
+        if music is not None:
+            if project["audio"]:
+                music.label(text=project["audio"], icon="SOUND")
+            music.operator("openpyro.file", text="Import audio").kind = "Audio"
+            button(music, "analyze_music", "Analyze", enabled=bool(project["audio"]))
+            analysis = project["analysis"]
+            beats = (analysis or {}).get("beats", [])
+            if analysis:
+                music.label(text=f"{analysis['bpm']:g} BPM / {len(beats)} beats")
+            manual = any(m.get("beat") for m in project.get("markers", []))
+            button(music, "generate_virtual_choreography", "Add beat cues",
+                   enabled=bool(project["audio"] and (beats or manual)))
+    if project:
+        layout.separator()
+    layout.operator("openpyro.file", text="Open show", icon="FILE_FOLDER").kind = "Project"
+    layout.prop(u, "name_input", text="Name")
+    button(layout, "create_project", "New show" if project else "Create show", icon="ADD")
+    button(layout, "exchange", "Open exchange folder", icon="FILE_FOLDER")
+    layout.separator()
+    button(layout, "bridge", "Disconnect MCP" if bridge.folder else "Connect MCP")
+    if bridge.folder:
+        button(layout, "copy", "Copy session path")
+
+
 class StudioPanel(bpy.types.Panel):
-    bl_label = "OpenPyro Fireworks Studio"
+    bl_label = "OpenPyro Studio"
     bl_idname = "VIEW3D_PT_openpyro_studio"
     bl_space_type, bl_region_type, bl_category = "VIEW_3D", "UI", "OpenPyro"
 
     def draw(self, context):
-        l, u, sc = self.layout, context.window_manager.openpyro_ui, context.scene
-        l.use_property_split = True
-        if service.KEY not in sc:
-            l.prop(u, "name_input")
-            button(l, "create_project", "Create show")
-            l.operator("openpyro.file", text="Open show").kind = "Project"
-        else:
-            p = json.loads(sc[service.KEY])
-            l.label(text=p["name"], icon="SCENE_DATA")
-            button(l, "workspace", "Open studio workspace")
-            if p["camera"] == "Stage View":
-                b = l.box()
-                b.label(text="Stage View", icon="CAMERA_DATA")
-                b.prop(u, "stage_source")
-                row = b.row(align=True)
-                button(row, "stage_set", "Use collection", "custom")
-                button(row, "stage_set", "Starter stage", "starter")
-                b.prop(u, "show_camera")
-                grid = b.grid_flow(columns=2, align=True)
-                for name in (*festival.VIEWS, "Camera"):
-                    button(grid, "stage_view", name, name)
-            b = l.box()
-            b.label(text="Cue at frame " + str(sc.frame_current))
-            b.template_icon_view(u, "kind", show_labels=True, scale=3.5)
-            for prop in (
-                "kind",
-                "duration",
-                "track",
-                "group",
-                "pos",
-                "size",
-                "seed",
-                "color",
-                "end_color",
-            ):
-                if prop == "size" and u.kind in model.FLAMES:
-                    b.prop(u, "size", text="Height")
-                    b.prop(u, "width")
-                elif prop == "pos" and u.kind in model.FLAMES:
-                    b.prop(u, "pos", text="Base")
-                else:
-                    b.prop(u, prop)
-            if u.kind in model.PRESETS or u.kind in simulation.PROFILES:
-                for key in model.MOTION:
-                    b.prop(u, key)
-            button(b, "add_visual_effect", "Add at playhead")
-            row = b.row(align=True)
-            button(row, "modify_visual_effect", "Apply to cue")
-            button(row, "duplicate", "Duplicate")
-            button(b, "apply_group", "Apply colors to group")
-            row = b.row(align=True)
-            button(row, "export_collection", "Save selection")
-            row.operator("openpyro.file", text="Place collection").kind = "Collection"
-            button(b, "audition", "Play from selected cue")
-            b = l.box()
-            b.prop(u, "search", icon="VIEWZOOM")
-            entries = [
-                c
-                for c in p["cues"]
-                if u.search.casefold() in (c["kind"] + " " + c["group"]).casefold()
-            ]
-            times = service.strips(sc)
-            for c in sorted(
-                entries,
-                key=lambda v: compat.start(times[v["id"]]) if v["id"] in times else 0,
-            )[:16]:
-                s = times.get(c["id"])
-                if s:
-                    button(
-                        b,
-                        "select",
-                        f"{compat.start(s):04d}   {c['kind']}   /   {c['group']}",
-                        c["id"],
-                    )
-            if len(entries) > 16:
-                b.label(text="Showing first 16 matches")
-            row = b.row(align=True)
-            for action, label in (
-                ("undo_operation", "Undo"),
-                ("redo_operation", "Redo"),
-                ("remove_visual_effect", "Remove"),
-            ):
-                button(row, action, label)
-            b = l.box()
-            b.label(text=p["audio"] or "Soundtrack")
-            b.operator("openpyro.file", text="Import audio").kind = "Audio"
-            row = b.row(align=True)
-            button(row, "analyze_music", "Analyze")
-            button(row, "generate_virtual_choreography", "Add beat cues")
-            if p["analysis"]:
-                b.label(
-                    text=f"{p['analysis']['bpm']:g} BPM   •   {len(p['analysis']['beats'])} beats"
-                )
-            b = l.box()
-            b.label(text="Atmosphere and camera")
-            b.prop(u, "view_mode", expand=True)
-            b.label(text="Motion and smoke")
-            for prop in (
-                "irregularity",
-                "wind",
-                "turbulence",
-                "smoke",
-                "smoke_density",
-                "smoke_drift",
-                "afterglow",
-            ):
-                b.prop(u, prop)
-            if u.view_mode == "Photographic":
-                b.prop(u,"ember_density")
-                b.label(text="Sky and distance")
-                for prop in (
-                    "humidity",
-                    "aerosol",
-                    "sky_glow",
-                    "visibility",
-                    "cloud_cover",
-                ):
-                    b.prop(u, prop)
-            b.label(text="Lens and exposure")
-            for prop in ("exposure", "glow", "shutter"):
-                b.prop(u, prop)
-            if u.view_mode == "Photographic":
-                for prop in (
-                    "lens_mm",
-                    "iso",
-                    "latitude",
-                    "highlight_color",
-                    "grain",
-                    "halation",
-                    "diffraction",
-                ):
-                    b.prop(u, prop)
-            b.prop(u, "environment")
-            button(b, "configure_environment", "Apply atmosphere and lens")
-            for prop in ("camera", "quality"):
-                row = b.row(align=True)
-                row.prop(u, prop)
-                button(row, "configure_" + prop, "Apply")
-            row = b.row(align=True)
-            button(row, "render_preview", "Render still")
-            button(row, "export_video", "Export video")
-            button(b, "export_storyboard", "Export storyboard")
-            button(b, "export_cue_sheet", "Export cue sheet")
-            button(b, "present", "Present in camera view")
-            row = l.row(align=True)
-            button(row, "save_project", "Save archive")
-            row.operator("openpyro.file", text="Open archive").kind = "Project"
-            row = l.row(align=True)
-            row.prop(u, "name_input", text="")
-            button(row, "create_project", "New show")
-        button(l, "exchange", "Open exchange folder")
-        button(l, "bridge", "Disconnect MCP" if bridge.folder else "Connect MCP")
-        if bridge.folder:
-            button(l, "copy", "Copy session path")
+        layout, u, sc = self.layout, context.window_manager.openpyro_ui, context.scene
+        narrow = context.region.width < 245 * context.preferences.system.ui_scale
+        layout.use_property_split = context.region.width >= 440 * context.preferences.system.ui_scale
+        layout.use_property_decorate = False
         if bridge.pending:
-            l.label(text=bridge.pending[0][0].replace("_", " ").title())
+            box = layout.box()
+            box.label(text=bridge.pending[0][0].replace("_", " ").title(), icon="INFO")
             edit = json.loads(bridge.pending[0][1])
             if "cue_id" in edit:
-                l.label(text="Cue " + edit["cue_id"][:12])
-            button(l, "approve", "Authorize this MCP edit")
+                box.label(text="Cue " + edit["cue_id"][:12])
+            button(box, "approve", "Authorize this MCP edit")
+        if service.KEY not in sc:
+            draw_show(layout, u, None)
+            return
+        project = json.loads(sc[service.KEY])
+        layout.label(text=project["name"], icon="SCENE_DATA")
+        tabs = layout.row(align=True)
+        tabs.use_property_split = False
+        tabs.prop(u, "section", expand=not narrow)
+        if u.section == "CUES":
+            draw_cues(layout, u, sc, project, narrow)
+        elif u.section == "SCENE":
+            draw_scene(layout, u, project, narrow)
+        elif u.section == "OUTPUT":
+            draw_output(layout, u)
+        else:
+            draw_show(layout, u, project)
 
 
 classes = (

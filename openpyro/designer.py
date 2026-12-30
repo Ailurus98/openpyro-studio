@@ -401,8 +401,8 @@ class Edit(bpy.types.Operator):
             return {"CANCELLED"}
 
 
-def action(layout, op, label, key=""):
-    button = layout.operator("openpyro.edit", text=label)
+def action(layout, op, label, key="", *, selected=False):
+    button = layout.operator("openpyro.edit", text=label, depress=selected)
     button.op = op
     button.key = key
 
@@ -441,8 +441,9 @@ class DesignerPanel(Section, bpy.types.Panel):
                 action(
                     l,
                     "pick",
-                    ("• " if i == e.index else "") + f"{i + 1}  {entry.shape}",
+                    f"{i + 1}  {entry.shape}",
                     str(i),
+                    selected=i == e.index,
                 )
             row = l.row(align=True)
             action(row, "layer", "Add layer")
@@ -504,8 +505,9 @@ class TimingPanel(Section, bpy.types.Panel):
             action(
                 l,
                 "mark_select",
-                ("• " if key == e.selected else "") + f"{frame:05d}  {name}",
+                f"{frame:05d}  {name}",
                 key,
+                selected=key == e.selected,
             )
 
 

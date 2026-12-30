@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import cv2
+import numpy as np
 import psutil
 
 FRAMES = (11, 21, 25, 32, 64, 264, 391, 478, 533, 635, 662, 679)
@@ -35,7 +36,7 @@ def measure(root, output):
     used = process.cpu_times()
     stats = {
         "cache_s": build,
-        "frames": FRAMES,
+        "frames": list(FRAMES),
         "frame_s": times,
         "render_s": sum(times),
         "cpu_s_including_png": used.user + used.system - cpu.user - cpu.system,
@@ -53,6 +54,28 @@ def measure(root, output):
     }
     (output / "stats.json").write_text(json.dumps(stats, indent=2), encoding="utf8")
     print(json.dumps(stats), flush=True)
+    return stats
+
+
+def compare(reference, output, stats):
+    baseline = json.loads((reference / "stats.json").read_text(encoding="utf8"))
+    keys = ("frames", "resolution", "fps", "quality", "primary", "fragments", "jet_grains", "smoke")
+    changed = [key for key in keys if baseline[key] != stats[key]]
+    if changed:
+        raise ValueError(f"Benchmark settings or counts differ: {', '.join(changed)}")
+    for n in stats["frames"]:
+        before, after = (
+            cv2.imread(str(folder / f"{n}.png"), cv2.IMREAD_UNCHANGED)
+            for folder in (reference, output)
+        )
+        if before is None or after is None:
+            raise OSError(f"Cannot read frame {n} in both runs")
+        if before.dtype != after.dtype or not np.array_equal(before, after):
+            raise ValueError(f"Pixel mismatch in frame {n}")
+    print(f"All {len(stats['frames'])} sampled frames match exactly.")
+    for key in ("cache_s", "render_s", "cpu_s_including_png", "peak_working_set_bytes"):
+        if baseline[key] and stats[key] is not None:
+            print(f"{key}: {stats[key] / baseline[key] - 1:+.1%}")
 
 
 if __name__ == "__main__":
@@ -61,5 +84,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--root", type=Path, default=Path(__file__).resolve().parents[1]
     )
+    parser.add_argument("--compare", type=Path, help="Require exact agreement with a saved run")
     args = parser.parse_args()
-    measure(args.root, args.output)
+    if args.compare and args.compare.resolve() == args.output.resolve():
+        parser.error("Choose an output directory separate from the reference")
+    result = measure(args.root, args.output)
+    if args.compare:
+        compare(args.compare, args.output, result)

@@ -72,7 +72,7 @@ All values are finite numbers. Limits are inclusive. Integer counts reject fract
 | per_parent | 160 | 1 to 512 | Maximum child candidates per star |
 | per_effect | 32000 | 1 to 100000 | Secondary cap per cue |
 | budget | 400000 | 1 to 2000000 | Show cache limit for secondaries, including nozzle grains |
-| steps | 128 | 64 to 512 | Multiple of 64 integration intervals per strip |
+| steps | 128 | 64 to 512 | Multiple of 64. At 384 or higher, long strips use extra substeps up to 1024 for a target of 120 Hz |
 | tail | 0 | 0 to 6 | Extra seconds available to survivors |
 
 ### Implementation and trade-offs
@@ -98,7 +98,7 @@ python examples/render_sky_run.py
 
 The studies use the production renderer with a fixed pose and every other 30 fps sample. In order they show ignition, column shutdown, chrysanthemum, willow, peony, ring, butterfly, Crossette, overlapping smoke, golden finale, crosswind and residual willow. Slow the reel to 25% to isolate the motion. Frames are repeated or held during slow playback, with no synthesized intermediate physics.
 
-## Measurement and validation report
+## Earlier measurements for the 686-frame Physics cut
 
 The test machine ran Windows 11 and Python 3.12.1 on an Intel Core i7-1355U. Sky Run uses CPU NumPy and Numba, with up to six Numba threads here. GPU utilization was not measured. Each column below is one run with the same 51 cues, authored seeds, camera, environment, 1920 × 1080 output, 30 fps clock and default settings. The reference uses the simulation and film code from `7965baf9`. The new engine uses High with no added tail. The new sampling distributions change individual particle identities.
 

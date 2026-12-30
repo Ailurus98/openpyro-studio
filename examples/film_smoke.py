@@ -98,6 +98,22 @@ def deposits(c, paths, up, lead, fps):
             z * size * 0.29,
             *smoke.burst(c["seed"], i),
         )
+    # Trace a few continuous filaments instead of disconnected puffs.
+    for pts, life in paths[:: max(1, len(paths) // 18)][:5]:
+        if c["kind"] not in ("Chrysanthemum", "Willow", "Palm", "Brocade Crown"):
+            continue
+        for j in range(5, int(58 * life), 3):
+            xyz = np.array((cx, cy, cz)) + size * np.asarray(pts[j])
+            drift = (np.asarray(pts[j]) - pts[j - 1]) * (size * 4 / span)
+            yield (
+                begin + span * j / 64,
+                *xyz,
+                size * 0.031,
+                0.085 + 0.042 * np.sin(j + pts[5][0] * 13),
+                *drift,
+                0.018,
+                0.11,
+            )
     for pts, life in paths[:: max(1, len(paths) // 11)]:
         for knot in (8, 20, int(45 * life)) if life > 0.65 else (8, 20, 34):
             j = knot + rng.randint(-3, 3)

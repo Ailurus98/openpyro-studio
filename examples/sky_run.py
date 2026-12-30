@@ -11,10 +11,10 @@ import numpy as np
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
-from openpyro import model  # noqa: E402
+from openpyro import model
 
 out = root / "dist"
-stem = "Sky-Run-Embers"
+stem = "Sky-Run-Combustion"
 fps = 30
 rows = [
     ("Flame Burst", "Gold Fan", "Flame Column"),
@@ -28,12 +28,12 @@ rows = [
     ("Spinners", "Orbitals", "Dragon Tails"),
     ("Falling Leaves", "Butterfly", "Bouquet"),
     ("Cluster Pearls", "Pixel Heart", "Split Stars"),
-    ("Pixel Star", "Smiley", "Lotus"),
+    ("Pixel Star", None, "Lotus"),
     ("Silver Cascade", "Spider", "Weeping Palm"),
     ("Horse Tail", "Dahlia", "Waterfall Shell"),
-    ("Brocade Rain", "Chrysanthemum", "Willow"),
+    ("Brocade Rain", "Chrysanthemum", "Nishiki Kamuro"),
     ("Multi Break", "Pistil", "Crackle Cloud"),
-    ("Kamuro", "Nishiki Kamuro", "Brocade Crown"),
+    ("Kamuro", "Willow", "Brocade Crown"),
 ]
 palette = [
     ("#ffb342", "#ff4708"),
@@ -60,7 +60,7 @@ def route(t):
 
 
 def project():
-    p = model.project("Sky Run | Embers", fps)
+    p = model.project("Sky Run | Combustion", fps)
     p.update(
         quality="Cinema",
         view_mode="Photographic",
@@ -72,11 +72,20 @@ def project():
         ember_density=0.87,
         shutter=0.32,
         glow=0.135,
-        minimum_end=686,
+        minimum_end=761,
+        physics={
+            "steps": 384,
+            "delay": 0.047,
+            "regional": 0.085,
+            "thickness": 0.09,
+            "families": {"Willow": {"per_parent": 456, "per_effect": 80000}},
+        },
     )
     for i, row in enumerate(rows):
         t = 0.25 + i * 1.22
         for j, kind in enumerate(row):
+            if kind is None:
+                continue
             side = j - 1
             ground = i == 0 or kind in ("Fountain", "Silver Arches", "Comet")
             x, y, z = route(t + 1.72 + 0.27 * math.sin(i * 1.71))
@@ -100,7 +109,7 @@ def project():
             if i >= 14:
                 a, b = palette[([0, 3, 0] if i != 15 else [2, 5, 2])[j]]
                 size = 4.35 if side else 4.75
-                duration = min(90, 687 - start)
+                duration = 90
                 if i == 14:
                     # Give the white break a dark beat before the flanking gold.
                     if not side:
@@ -114,6 +123,7 @@ def project():
                     x += side * 5.05
                     z -= 1.2
                     if not side:
+                        duration = p["minimum_end"] - start + 1
                         a, b, size = "#ffe496", "#d24509", 5.65
             p["cues"].append(
                 model.cue(
@@ -133,7 +143,7 @@ def project():
                 )
             )
             p["cues"][-1]["id"] = f"{i * 3 + j + 1:032x}"
-    assert {c["kind"] for c in p["cues"]} == set(model.KINDS)
+    assert {c["kind"] for c in p["cues"]} == set(model.KINDS) - {"Smiley"}
     return model.validate(p)
 
 

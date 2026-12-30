@@ -6,3 +6,7 @@ build/
 *.egg-info/
 *.blend1
 .ruff_cache/
+/native/target/
+/openpyro/openpyro_transport.dll
+/openpyro/libopenpyro_transport.so
+/openpyro/libopenpyro_transport.dylib

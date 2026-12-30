@@ -20,10 +20,10 @@ PROFILES = {
     "Peony": (12, 0.078, 0.32),
     "Dahlia": (17, 0.11, 0.26),
     "Pistil": (21, 0.13, 0.30),
-    "Chrysanthemum": (82, 0.19, 0.15),
+    "Chrysanthemum": (134, 0.19, 0.15),
     "Spider": (148, 0.22, 0.52),
     "Palm": (120, 0.23, 0.38),
-    "Willow": (119, 0.30, 0.11),
+    "Willow": (456, 0.34, 0.11),
     "Kamuro": (145, 0.29, 0.12),
     "Nishiki Kamuro": (128, 0.31, 0.09),
 }
@@ -93,6 +93,9 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
         draw() < (0.72 if kind in ("Crackling", "Crackle Cloud") else 0.16) * variation
     ) & (rng.random(count)[i] < 0.58)
     age[cinder] = breakup[i[cinder]] + 0.065 * (age[cinder] - 0.5)
+    # Stratify the dense wake while retaining irregular clusters at burnout.
+    if kind in ("Willow", "Chrysanthemum", "Palm", "Brocade Crown"):
+        age[~cinder] = (0.012 + 0.973 * (j + draw()) / rate)[~cinder]
     release = age * np.array([p.life for p in parents])[i]
     q = release * 64
     k = q.astype(int)
@@ -117,37 +120,48 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
             duration[long] * (1 + cfg["residual"]),
         )
     # The same flow field bends nearby fragments together before dispersion.
-    pos = origin * c["size"] + np.array([c[x] for x in "xyz"])
     scale = min(0.95, seconds / max(c["size"], 0.5))
     epoch = (c["start"] - 1) * seconds / (c["duration"] - 1)
-    velocity = step * (64 * (0.06 + 0.32 * draw()))[:, None]
+    inherit = 0.06 + 0.32 * draw()
+    if kind in ("Chrysanthemum", "Willow", "Palm", "Brocade Crown"):
+        inherit += 0.36 * radius
+    velocity = step * (64 * inherit)[:, None]
     scatter = np.stack([draw() + draw() - 1 for _ in range(3)], axis=1)
     velocity += scatter * (0.065 + 0.37 * draw()[:, None])
     velocity[cinder] += scatter[cinder] * 0.74
     u = np.linspace(0.0, 1.0, KNOTS)
     drag = (21 + 38 * draw()) * (0.51 / radius) ** variation
-    points = np.empty((len(i), KNOTS, 3))
-    points[:, 0] = origin
-    dt = duration[:, None] / (KNOTS - 1)
-    for knot in range(1, KNOTS):
-        # Light fragments transfer momentum much faster than the hot parent.
-        xyz = pos + (points[:, knot - 1] - origin) * c["size"]
-        air = (
-            wind_field(
-                xyz,
-                epoch + (release + duration * u[knot - 1]) * seconds,
-                wind,
-                turbulence,
+
+    def flight(origin, velocity, drag, release, duration):
+        pos = origin * c["size"] + np.array([c[x] for x in "xyz"])
+        points = np.empty((len(origin), KNOTS, 3))
+        points[:, 0] = origin
+        dt = duration[:, None] / (KNOTS - 1)
+        for knot in range(1, KNOTS):
+            # Light fragments transfer momentum much faster than the hot parent.
+            xyz = pos + (points[:, knot - 1] - origin) * c["size"]
+            air = (
+                wind_field(
+                    xyz,
+                    epoch + (release + duration * u[knot - 1]) * seconds,
+                    wind,
+                    turbulence,
+                )
+                * scale
             )
-            * scale
-        )
-        v0 = velocity.copy()
-        velocity[:, 2] -= dt[:, 0] * 1.35 * c["gravity"]
-        velocity = relax(
-            velocity, air, drag[:, None] / mass_fraction((knot - 0.5) / (KNOTS - 1)), dt
-        )
-        velocity[:, 2] -= dt[:, 0] * 1.35 * c["gravity"]
-        points[:, knot] = points[:, knot - 1] + dt * 0.5 * (v0 + velocity)
+            v0 = velocity.copy()
+            velocity[:, 2] -= dt[:, 0] * 1.35 * c["gravity"]
+            velocity = relax(
+                velocity,
+                air,
+                drag[:, None] / mass_fraction((knot - 0.5) / (KNOTS - 1)),
+                dt,
+            )
+            velocity[:, 2] -= dt[:, 0] * 1.35 * c["gravity"]
+            points[:, knot] = points[:, knot - 1] + dt * 0.5 * (v0 + velocity)
+        return points
+
+    points = flight(origin, velocity, drag, release, duration)
     # Short flare, independent delayed glints and a dim cooling tail.
     peak = (0.02 + 0.71 * draw() ** 3) * gain**0.69 * radius**1.4
     if kind in ("Willow", "Nishiki Kamuro", "Kamuro"):
@@ -170,10 +184,58 @@ def generate(c, paths, density, turbulence, wind, seconds, variation=1.0):
         take = live[np.argsort(priority[i, j][live])[:limit]]
         keep[:] = False
         keep[take] = True
+    # Reuse selected slots for third-generation grains. A donor must rank
+    # ahead of its children so lowering density never orphans a branch.
+    daughters = np.zeros(len(i), dtype=bool)
+    if kind in (
+        "Willow",
+        "Chrysanthemum",
+        "Palm",
+        "Brocade Crown",
+        "Kamuro",
+        "Nishiki Kamuro",
+        "Crackling",
+        "Crackle Cloud",
+    ):
+        slots = np.full(priority.shape, -1, dtype=int)
+        slots[i[keep], j[keep]] = np.flatnonzero(keep)
+        leader = j - j % 4
+        donor = slots[i, leader]
+        daughters = (
+            keep
+            & (donor >= 0)
+            & (priority[i, leader] < priority[i, j])
+            & (radius[donor] > 0.48)
+            & (duration[donor] > 0.05)
+            & (j > 0)
+            & (j < rate - 1)
+        )
+        src = donor[daughters]
+        if len(src):
+            # Branch from the donor's actual second knot, with inherited
+            # momentum and a short fan of cooler, high-drag microembers.
+            h = 2 / (KNOTS - 1)
+            v = (points[src, 2] - points[src, 1]) / (duration[src, None] * h / 2)
+            v = 0.72 * v + scatter[daughters] * 0.63
+            release[daughters] = release[src] + h * duration[src]
+            duration[daughters] = duration[src] * (0.18 + 0.32 * radius[daughters])
+            radius[daughters] = radius[src] * 0.59
+            points[daughters] = flight(
+                points[src, 2],
+                v,
+                1.9 * drag[src],
+                release[daughters],
+                duration[daughters],
+            )
+            energy[daughters] = energy[src, 2, None] * 0.29 * (1 - u) ** 2
+            heat[daughters] = heat[src, 2, None] + (1 - heat[src, 2, None]) * u
+            tail[daughters] = np.minimum(0.43, 0.006 / duration[daughters])
+            np.multiply.at(energy[:, 3:], src, 0.83)
     # Each star has a finite reserve. Spent material reduces subsequent burn.
     loss = np.zeros_like(lum)
     # Unlit candidates carry no material away.
-    np.add.at(loss, (i[keep], k[keep] + 1), 0.004 * radius[keep] ** 3)
+    direct = keep & ~daughters
+    np.add.at(loss, (i[direct], k[direct] + 1), 0.004 * radius[direct] ** 3)
     loss = np.minimum(0.24, loss.cumsum(axis=1))
     for parent, depleted in zip(parents, loss):
         parent.energy[:] = np.asarray(parent.energy) * (1 - depleted)
@@ -293,6 +355,11 @@ def guided(c, variation, turbulence, wind, seconds):
             :, None
         ]
         target[:, 1] += cfg["thickness"] * jitter[:, 1]
+        if outline:
+            twist = cfg["spin"] * variation * (1 + 0.55 * sector)
+            x, z = target[:, 0].copy(), target[:, 2].copy()
+            target[:, 0] = x * np.cos(twist) - z * np.sin(twist)
+            target[:, 2] = z * np.cos(twist) + x * np.sin(twist)
         target[:, 0] += 0.019 * target[:, 2] * jitter[:, 2]
         delays = np.minimum(0.06, cfg["delay"] * (0.5 + 0.5 * jitter[:, 3]) / seconds)
         if kind == "Fountain":
@@ -301,7 +368,7 @@ def guided(c, variation, turbulence, wind, seconds):
         resistance = (
             (2.55 if outline else 1.75)
             * c["drag"]
-            / (1 + cfg["mass_spread"] * jitter[:, 5] * (0.24 if outline else 1))
+            / (1 + cfg["mass_spread"] * jitter[:, 5] * (0.52 if outline else 1))
         )
         if kind == "Saturn":
             resistance[1::2] *= 1.18
